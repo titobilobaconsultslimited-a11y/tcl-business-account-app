@@ -2,6 +2,25 @@ import { NextResponse } from 'next/server';
 import { requireAuthentication } from '@/lib/auth';
 const db = require('@/lib/db');
 const { calculateInvoiceTotals, isIsoDate, toCurrency } = require('@/lib/accounting');
+const { sendPushNotification } = require('@/lib/push');
+
+async function notifyInvoicePaid(invoice) {
+  try {
+    const amount = new Intl.NumberFormat('en-NG', {
+      style: 'currency',
+      currency: 'NGN',
+      maximumFractionDigits: 0,
+    }).format(invoice.total);
+    await sendPushNotification({
+      key: `invoice-paid:${invoice.id}`,
+      title: 'Invoice paid',
+      body: `${invoice.invoice_number} has been fully paid (${amount}).`,
+      url: '/',
+    });
+  } catch (error) {
+    console.error(`Invoice ${invoice.invoice_number} was saved, but its push alert failed:`, error);
+  }
+}
 
 export async function GET(request) {
   const unauthorized = requireAuthentication(request);
@@ -88,6 +107,7 @@ export async function POST(request) {
       paymentMethod: 'Bank Transfer',
       account: 'Bank',
     });
+    if (newInvoice.status === 'paid') await notifyInvoicePaid(newInvoice);
     
     return NextResponse.json(newInvoice);
   } catch (error) {
@@ -124,6 +144,7 @@ export async function PUT(request) {
       paymentMethod: method,
       account: acc,
     });
+    if (payment.invoice.status === 'paid') await notifyInvoicePaid(payment.invoice);
     return NextResponse.json(payment);
   } catch (error) {
     if (error.code === 'INVOICE_NOT_FOUND') {

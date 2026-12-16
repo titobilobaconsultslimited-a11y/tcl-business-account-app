@@ -35,3 +35,14 @@ From the app, send annual returns reminders from the Annual Returns tracker, bir
 ## Deployment notes
 
 Configure the same environment variables on the deployment host, use a strong unique session signing secret, and redeploy after changing secrets. Keep database backups and verify financial opening balances with an accountant before relying on generated statements for filings.
+
+## Phone push notifications
+
+The app can send push alerts for annual returns due in 7 days, due today, or overdue; fully paid invoices; client birthdays not yet marked as wished; and the previous day's income and expenses. The daily summary is scheduled for 9:00 AM Lagos time.
+
+1. Generate a VAPID key pair with `npx web-push generate-vapid-keys`.
+2. Set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, and a random `CRON_SECRET` in Vercel's encrypted environment variables. Keep the private key and cron secret server-side; never commit them.
+3. Redeploy. `vercel.json` schedules the daily job for 08:00 UTC (09:00 Lagos time), and the cron endpoint checks Vercel's `Authorization` header against `CRON_SECRET`.
+4. Open the installed app, sign in, then choose **Settings > Phone push notifications > Enable notifications on this device**. Allow notifications when prompted. On iPhone or iPad, install the app to the Home Screen first.
+
+Push notifications require HTTPS, a supported browser, and a persistent PostgreSQL/Neon database in production. Vercel Cron runs on the production deployment.

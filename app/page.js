@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import PwaInstallPrompt from './pwa-install-prompt';
+import PushNotifications from './push-notifications';
 const { getWhatsAppPhoneNumber, normalizeNigeriaPhone } = require('@/lib/phone');
 
 // --- INLINE SVG ICONS FOR ZERO-DEPENDENCY SPEED & SSR SAFETY ---
@@ -1573,6 +1575,7 @@ export default function Home() {
           </form>
 
           <div className="login-footer-info">
+            <PwaInstallPrompt />
             &copy; {new Date().getFullYear()} Titobiloba Consults Limited. All rights reserved.
           </div>
         </div>
@@ -1690,6 +1693,7 @@ export default function Home() {
             <h1>{activeTab.charAt(0).toUpperCase() + activeTab.slice(1).replace('_', ' ')}</h1>
           </div>
           <div className="header-actions">
+            <PwaInstallPrompt />
             <span className="date-indicator">
               {new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
             </span>
@@ -4675,6 +4679,9 @@ export default function Home() {
                       </button>
                     </div>
                   </form>
+                  <div className="settings-card">
+                    <PushNotifications />
+                  </div>
                 </div>
               )}
             </div>

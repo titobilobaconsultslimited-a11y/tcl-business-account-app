@@ -11,6 +11,20 @@ const outfit = Outfit({
 export const metadata = {
   title: "TCL Business Accounting Portal",
   description: "Interactive business accounting, invoicing, receipts, and performance reports for Titobiloba Consults Limited",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "TCL Portal",
+  },
+  icons: {
+    apple: "/icon-192.png",
+  },
+};
+
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#080C14",
 };
 
 export default function RootLayout({ children }) {
