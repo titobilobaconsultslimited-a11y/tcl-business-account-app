@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import PwaInstallPrompt from './pwa-install-prompt';
 import PushNotifications from './push-notifications';
 const { getWhatsAppPhoneNumber, normalizeNigeriaPhone } = require('@/lib/phone');
+const { formatOrdinal, getBirthdayAge } = require('@/lib/birthday');
 
 // --- INLINE SVG ICONS FOR ZERO-DEPENDENCY SPEED & SSR SAFETY ---
 const IconDashboard = () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>;
@@ -41,6 +42,7 @@ export default function Home() {
   
   // Data State
   const [clients, setClients] = useState([]);
+  const [birthdayContacts, setBirthdayContacts] = useState([]);
   const [services, setServices] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [invoices, setInvoices] = useState([]);
@@ -65,6 +67,7 @@ export default function Home() {
   // Form Inputs
   const [newTx, setNewTx] = useState({ type: 'income', category: 'Service Revenue', amount: '', date: new Date().toISOString().split('T')[0], description: '', account: 'Bank', client_id: '', service_id: '' });
   const [newClient, setNewClient] = useState({ name: '', email: '', phone: '', address: '', registration_type: '', registration_date: '', annual_returns_due_date: '', annual_returns_status: 'pending', birthday: '' });
+  const [newBirthdayContact, setNewBirthdayContact] = useState({ client_id: '', person_name: '', role: 'DIRECTOR', birth_month: '', birth_year: '', email: '', phone: '' });
   const [newService, setNewService] = useState({ name: '', price: '', description: '' });
   const [editService, setEditService] = useState({ id: '', name: '', price: '', description: '' });
   
@@ -158,8 +161,9 @@ export default function Home() {
         if (!response.ok) throw new Error(payload.error || `Unable to load ${path}.`);
         return payload;
       };
-      const [resClients, resServices, resTransactions, resInvoices, resReceipts, resSettings] = await Promise.all([
+      const [resClients, resBirthdayContacts, resServices, resTransactions, resInvoices, resReceipts, resSettings] = await Promise.all([
         fetchJson('/api/clients'),
+        fetchJson('/api/client-birthdays'),
         fetchJson('/api/services'),
         fetchJson('/api/transactions'),
         fetchJson('/api/invoices'),
@@ -168,6 +172,7 @@ export default function Home() {
       ]);
 
       setClients(resClients);
+      setBirthdayContacts(resBirthdayContacts);
       setServices(resServices);
       setTransactions(resTransactions);
       setInvoices(resInvoices);
@@ -599,14 +604,68 @@ export default function Home() {
 
   const handleMarkBirthdayWished = async (client) => {
     try {
-      await fetch('/api/clients', {
+      const response = await fetch('/api/clients', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...client, birthday_wished: true })
       });
-      fetchData();
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to update birthday status.');
+      await fetchData();
     } catch (err) {
-      console.error(err);
+      console.error('Unable to update client birthday status:', err);
+      alert(err.message || 'Unable to update birthday status.');
+    }
+  };
+
+  const handleAddBirthdayContact = async (event) => {
+    event.preventDefault();
+    try {
+      const response = await fetch('/api/client-birthdays', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newBirthdayContact),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to save birthday contact.');
+      setNewBirthdayContact({ client_id: '', person_name: '', role: 'DIRECTOR', birth_month: '', birth_year: '', email: '', phone: '' });
+      await fetchData();
+    } catch (error) {
+      console.error('Unable to save birthday contact:', error);
+      alert(error.message || 'Unable to save birthday contact.');
+    }
+  };
+
+  const handleMarkBirthdayContactWished = async (birthday) => {
+    try {
+      const response = await fetch('/api/client-birthdays', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: birthday.id, wished_year: new Date().getFullYear() }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to update birthday status.');
+      await fetchData();
+    } catch (error) {
+      console.error('Unable to update birthday contact status:', error);
+      alert(error.message || 'Unable to update birthday status.');
+    }
+  };
+
+  const handleDeleteBirthdayContact = async (birthday) => {
+    if (!window.confirm(`Remove ${birthday.person_name}'s birthday from ${birthday.client_name}?`)) return;
+    try {
+      const response = await fetch('/api/client-birthdays', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: birthday.id }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to remove birthday contact.');
+      await fetchData();
+    } catch (error) {
+      console.error('Unable to remove birthday contact:', error);
+      alert(error.message || 'Unable to remove birthday contact.');
     }
   };
 
@@ -1035,16 +1094,20 @@ export default function Home() {
     }
   };
 
-  const handleSendClientEmail = async (client, type) => {
+  const handleSendClientEmail = async (client, type, birthdayContact = null, recipientEmail = client.email) => {
     try {
       const response = await fetch('/api/email/client-message', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId: client.id, type }),
+        body: JSON.stringify({
+          clientId: client.id,
+          type,
+          ...(birthdayContact ? { birthdayContactId: birthdayContact.id } : {}),
+        }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Unable to send email.');
-      alert(`${type === 'birthday' ? 'Birthday wishes' : 'Annual returns reminder'} sent to ${client.email}.`);
+      alert(`${type === 'birthday' ? 'Birthday wishes' : 'Annual returns reminder'} sent to ${recipientEmail}.`);
     } catch (error) {
       console.error('Client email failed:', error);
       alert(error.message || 'Unable to send email.');
@@ -1462,10 +1525,16 @@ export default function Home() {
   };
   const arBadgeCount = getARBadgeCount();
 
-  // Birthday badge: clients with birthday today and not yet wished
+  // Birthday badge counts birthdays in the current month that still need wishes.
   const today = new Date();
   const todayMMDD = `${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const birthdayTodayCount = clients.filter(c => c.birthday === todayMMDD && !c.birthday_wished).length;
+  const birthdayMonth = today.getMonth() + 1;
+  const birthdayYear = today.getFullYear();
+  const birthdayTodayCount = clients.filter(c => c.birthday === todayMMDD && !c.birthday_wished).length +
+    birthdayContacts.filter(contact =>
+      Number(contact.birth_month) === birthdayMonth &&
+      Number(contact.wished_year) !== birthdayYear
+    ).length;
 
   if (authLoading) {
     return (
@@ -3269,201 +3338,167 @@ export default function Home() {
 
               {/* TAB: BIRTHDAYS */}
               {activeTab === 'birthdays' && (() => {
-                const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-                const todayM = today.getMonth() + 1;
-                const todayD = today.getDate();
-
-                // Build per-month groups (only clients with birthday set)
-                const clientsWithBirthday = clients.filter(c => c.birthday && /^\d{2}-\d{2}$/.test(c.birthday));
+                const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+                const todayMonth = today.getMonth() + 1;
+                const currentYear = today.getFullYear();
+                const entries = [
+                  ...birthdayContacts.map(contact => ({
+                    id: contact.id,
+                    client: clients.find(client => client.id === contact.client_id),
+                    client_name: contact.client_name,
+                    person_name: contact.person_name,
+                    role: contact.role,
+                    month: Number(contact.birth_month),
+                    year: Number(contact.birth_year),
+                    wished: Number(contact.wished_year) === currentYear,
+                    phone: contact.phone || contact.client_phone,
+                    email: contact.email || contact.client_email,
+                    contact,
+                    legacy: false,
+                  })),
+                  ...clients.filter(client => client.birthday && /^\d{2}-\d{2}$/.test(client.birthday)).map(client => {
+                    const [month, day] = client.birthday.split('-').map(Number);
+                    return {
+                      id: `legacy-${client.id}`,
+                      client,
+                      client_name: client.name,
+                      person_name: client.name,
+                      role: 'CLIENT',
+                      month,
+                      day,
+                      year: null,
+                      wished: client.birthday_wished === true,
+                      phone: client.phone,
+                      email: client.email,
+                      legacy: true,
+                    };
+                  }),
+                ].filter(entry => entry.client && entry.month >= 1 && entry.month <= 12);
 
                 const grouped = {};
-                clientsWithBirthday.forEach(c => {
-                  const [mm] = c.birthday.split('-');
-                  const monthIdx = parseInt(mm, 10) - 1;
-                  if (!grouped[monthIdx]) grouped[monthIdx] = [];
-                  grouped[monthIdx].push(c);
+                entries.forEach(entry => {
+                  const monthIndex = entry.month - 1;
+                  if (!grouped[monthIndex]) grouped[monthIndex] = [];
+                  grouped[monthIndex].push(entry);
                 });
-
-                // Sort months: start from current month
-                const sortedMonthKeys = [
-                  ...Array.from({ length: 12 }, (_, i) => (todayM - 1 + i) % 12)
-                ].filter(k => grouped[k]);
-
-                const todayBirthdays = clientsWithBirthday.filter(c => {
-                  const [mm, dd] = c.birthday.split('-');
-                  return parseInt(mm) === todayM && parseInt(dd) === todayD;
-                });
-
-                const thisMonthUpcoming = clientsWithBirthday.filter(c => {
-                  const [mm, dd] = c.birthday.split('-');
-                  return parseInt(mm) === todayM && parseInt(dd) > todayD;
-                });
+                const sortedMonthKeys = Array.from({ length: 12 }, (_, offset) => (todayMonth - 1 + offset) % 12)
+                  .filter(monthIndex => grouped[monthIndex]);
+                const thisMonthEntries = entries.filter(entry => entry.month === todayMonth);
+                const unwishedThisMonth = thisMonthEntries.filter(entry => !entry.wished);
 
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-                    {/* Stats Row */}
                     <div className="stats-row">
                       <div className="stat-card outstanding" style={{ borderLeft: '4px solid #EC4899' }}>
                         <div className="stat-header">
-                          <span className="stat-title">🎂 Birthdays Today</span>
+                          <span className="stat-title">🎂 Birthdays This Month</span>
                           <div className="stat-icon" style={{ color: '#EC4899' }}><IconCake /></div>
                         </div>
-                        <span className="stat-value">{todayBirthdays.length}</span>
-                        <span className="stat-meta">{todayBirthdays.filter(c => !c.birthday_wished).length} not yet wished</span>
+                        <span className="stat-value">{thisMonthEntries.length}</span>
+                        <span className="stat-meta">{months[todayMonth - 1]}</span>
                       </div>
                       <div className="stat-card outstanding" style={{ borderLeft: '4px solid var(--accent-yellow)' }}>
                         <div className="stat-header">
-                          <span className="stat-title">Upcoming This Month</span>
+                          <span className="stat-title">Not Yet Wished</span>
                           <div className="stat-icon" style={{ color: 'var(--accent-yellow)' }}><IconCalendar /></div>
                         </div>
-                        <span className="stat-value">{thisMonthUpcoming.length}</span>
-                        <span className="stat-meta">Later in {MONTHS[todayM - 1]}</span>
+                        <span className="stat-value">{unwishedThisMonth.length}</span>
+                        <span className="stat-meta">Birthdays this month</span>
                       </div>
                       <div className="stat-card profit" style={{ borderLeft: '4px solid var(--primary-color)' }}>
                         <div className="stat-header">
                           <span className="stat-title">Total Tracked</span>
                           <div className="stat-icon" style={{ color: 'var(--primary-color)' }}><IconClients /></div>
                         </div>
-                        <span className="stat-value">{clientsWithBirthday.length}</span>
-                        <span className="stat-meta">Clients with birthdays</span>
+                        <span className="stat-value">{entries.length}</span>
+                        <span className="stat-meta">Registered people with birthdays</span>
                       </div>
                     </div>
 
-                    {clientsWithBirthday.length === 0 ? (
-                      <div className="table-card" style={{ padding: '48px', textAlign: 'center' }}>
-                        <div style={{ fontSize: '3rem', marginBottom: '16px' }}>🎂</div>
-                        <p style={{ color: 'var(--text-secondary)', marginBottom: '16px' }}>No birthdays tracked yet. Add a client&apos;s date of birth from the Clients & Services tab.</p>
-                        <button className="btn btn-primary" onClick={() => changeActiveTab('clients')} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                          <IconPlus /> Go to Clients
-                        </button>
+                    <form className="table-card" onSubmit={handleAddBirthdayContact} style={{ padding: '20px' }}>
+                      <h3 style={{ marginTop: 0 }}>Add a registered person&apos;s birthday</h3>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+                        <select required value={newBirthdayContact.client_id} onChange={event => setNewBirthdayContact({ ...newBirthdayContact, client_id: event.target.value })}>
+                          <option value="">Select business</option>
+                          {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
+                        </select>
+                        <input required placeholder="Director / proprietor / trustee name" value={newBirthdayContact.person_name} onChange={event => setNewBirthdayContact({ ...newBirthdayContact, person_name: event.target.value })} />
+                        <select required value={newBirthdayContact.role} onChange={event => setNewBirthdayContact({ ...newBirthdayContact, role: event.target.value })}>
+                          <option value="DIRECTOR">Director</option>
+                          <option value="PROPRIETOR">Proprietor</option>
+                          <option value="TRUSTEE">Trustee</option>
+                          <option value="TRUSTEE_SECRETARY">Trustee secretary</option>
+                        </select>
+                        <select required value={newBirthdayContact.birth_month} onChange={event => setNewBirthdayContact({ ...newBirthdayContact, birth_month: event.target.value })}>
+                          <option value="">Birth month</option>
+                          {months.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}
+                        </select>
+                        <input required type="number" min="1900" max={currentYear} placeholder="Birth year" value={newBirthdayContact.birth_year} onChange={event => setNewBirthdayContact({ ...newBirthdayContact, birth_year: event.target.value })} />
+                        <input type="email" placeholder="Contact email (optional)" value={newBirthdayContact.email} onChange={event => setNewBirthdayContact({ ...newBirthdayContact, email: event.target.value })} />
+                        <input type="tel" placeholder="Contact phone (optional)" value={newBirthdayContact.phone} onChange={event => setNewBirthdayContact({ ...newBirthdayContact, phone: event.target.value })} />
+                        <button className="btn btn-primary" type="submit"><IconPlus /> Add birthday</button>
                       </div>
-                    ) : (
-                      sortedMonthKeys.map(monthIdx => {
-                        const monthClients = [...grouped[monthIdx]].sort((a, b) => {
-                          const [, dA] = a.birthday.split('-');
-                          const [, dB] = b.birthday.split('-');
-                          return parseInt(dA) - parseInt(dB);
-                        });
-                        const isCurrentMonth = monthIdx === todayM - 1;
+                      <small style={{ display: 'block', marginTop: '10px', color: 'var(--text-secondary)' }}>Only the birth month and year are needed. The portal calculates the age for birthday wishes during that month.</small>
+                    </form>
 
-                        return (
-                          <div key={monthIdx} className="table-card" style={{ overflow: 'hidden' }}>
-                            {/* Month Header */}
-                            <div style={{
-                              padding: '14px 20px',
-                              background: isCurrentMonth
-                                ? 'linear-gradient(90deg, rgba(236,72,153,0.15), transparent)'
-                                : 'var(--panel-bg)',
-                              borderBottom: '1px solid var(--border-color)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '10px'
-                            }}>
-                              <span style={{ fontSize: '1.3rem' }}>🎂</span>
-                              <strong style={{ fontSize: '1.05rem', color: isCurrentMonth ? '#EC4899' : 'var(--text-primary)' }}>
-                                {MONTHS[monthIdx]}
-                              </strong>
-                              {isCurrentMonth && (
-                                <span style={{ fontSize: '0.75rem', backgroundColor: '#EC4899', color: '#fff', padding: '2px 8px', borderRadius: '12px', fontWeight: '700', marginLeft: '4px' }}>THIS MONTH</span>
-                              )}
-                              <span style={{ marginLeft: 'auto', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>{monthClients.length} client{monthClients.length !== 1 ? 's' : ''}</span>
-                            </div>
+                    {entries.length === 0 ? (
+                      <div className="table-card" style={{ padding: '36px', textAlign: 'center' }}>No birthdays are recorded yet.</div>
+                    ) : sortedMonthKeys.map(monthIndex => (
+                      <div key={monthIndex} className="table-card" style={{ overflow: 'hidden' }}>
+                        <div style={{ padding: '14px 20px', background: monthIndex + 1 === todayMonth ? 'linear-gradient(90deg, rgba(236,72,153,0.15), transparent)' : 'var(--panel-bg)', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <IconCake />
+                          <strong style={{ fontSize: '1.05rem', color: monthIndex + 1 === todayMonth ? '#EC4899' : 'var(--text-primary)' }}>{months[monthIndex]}</strong>
+                          {monthIndex + 1 === todayMonth && <span className="badge" style={{ backgroundColor: '#EC4899', color: '#fff' }}>THIS MONTH</span>}
+                          <span style={{ marginLeft: 'auto', color: 'var(--text-secondary)' }}>{grouped[monthIndex].length} birthday{grouped[monthIndex].length === 1 ? '' : 's'}</span>
+                        </div>
+                        <div className="table-wrapper" style={{ padding: 0 }}>
+                          <table>
+                            <thead><tr><th>Person</th><th>Business</th><th>Birthday</th><th>Age this year</th><th>Status</th><th>Action</th></tr></thead>
+                            <tbody>
+                              {[...grouped[monthIndex]].sort((a, b) => a.person_name.localeCompare(b.person_name)).map(entry => {
+                                const age = entry.year ? getBirthdayAge(entry.year, currentYear) : null;
+                                const phone = entry.phone ? normalizeNigeriaPhone(entry.phone) : '';
+                                const whatsappNumber = getWhatsAppPhoneNumber(phone);
+                                const greeting = age === null
+                                  ? `As you celebrate your birthday this ${months[monthIndex]}, we wish you joy, prosperity and continued success.`
+                                  : `As you celebrate your ${formatOrdinal(age)} birthday this ${months[monthIndex]}, we wish you joy, prosperity and continued success.`;
+                                const waMessage = `Dear ${entry.person_name}, ${greeting}\n\nThank you for being a valued client.\n\n- Titobiloba Consults Limited`;
+                                const isThisMonth = entry.month === todayMonth;
 
-                            {/* Clients table */}
-                            <div className="table-wrapper" style={{ padding: '0' }}>
-                              <table>
-                                <thead>
-                                  <tr>
-                                    <th>Client / Contact</th>
-                                    <th>Birthday</th>
-                                    <th>Status</th>
-                                    <th>Action</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {monthClients.map(c => {
-                                    const [mm, dd] = c.birthday.split('-');
-                                    const isToday = parseInt(mm) === todayM && parseInt(dd) === todayD;
-                                    const phone = normalizeNigeriaPhone(c.phone);
-                                    const whatsappNumber = getWhatsAppPhoneNumber(c.phone);
-                                    const waMsg = `Hello *${c.name}* 🎉\n\nWishing you a very happy birthday from all of us at *Titobiloba Consults Limited*! 🎂\n\nMay this special day bring you joy, prosperity and continued success. Thank you for being a valued client!\n\n- Titobiloba Consults`;
-
-                                    return (
-                                      <tr key={c.id} style={{
-                                        backgroundColor: isToday && !c.birthday_wished ? 'rgba(236,72,153,0.06)' : 'transparent'
-                                      }}>
-                                        <td>
-                                          <strong>{c.name}</strong>
-                                          {isToday && !c.birthday_wished && (
-                                            <span style={{ marginLeft: '8px', fontSize: '1rem' }}>🎉</span>
-                                          )}
-                                          <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{phone || 'No phone'}</div>
-                                        </td>
-                                        <td>
-                                          <span style={{ fontWeight: '600', color: isToday ? '#EC4899' : 'inherit' }}>
-                                            {MONTHS[monthIdx].slice(0, 3)} {parseInt(dd)}
-                                          </span>
-                                          {isToday && <span style={{ marginLeft: '6px', fontSize: '0.75rem', backgroundColor: 'rgba(236,72,153,0.15)', color: '#EC4899', padding: '2px 6px', borderRadius: '10px', fontWeight: '700' }}>TODAY</span>}
-                                        </td>
-                                        <td>
-                                          {c.birthday_wished
-                                            ? <span className="badge badge-success" style={{ fontWeight: 'bold' }}>✓ WISHED</span>
-                                            : isToday
-                                              ? <span className="badge" style={{ backgroundColor: 'rgba(236,72,153,0.1)', color: '#EC4899', fontWeight: 'bold' }}>🎂 TODAY!</span>
-                                              : <span className="badge" style={{ backgroundColor: 'rgba(59,130,246,0.1)', color: '#3B82F6', fontWeight: 'bold' }}>UPCOMING</span>
+                                return (
+                                  <tr key={entry.id}>
+                                    <td><strong>{entry.person_name}</strong><div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{entry.role.replaceAll('_', ' ').toLowerCase()}</div></td>
+                                    <td>{entry.client_name}</td>
+                                    <td>{months[monthIndex]}{entry.day ? ` ${entry.day}` : ''}{entry.year ? `, ${entry.year}` : ''}</td>
+                                    <td>{age === null ? 'Not available' : `Turns ${age}`}</td>
+                                    <td>{entry.wished ? <span className="badge badge-success">WISHED THIS YEAR</span> : isThisMonth ? <span className="badge" style={{ backgroundColor: 'rgba(236,72,153,0.1)', color: '#EC4899' }}>THIS MONTH</span> : <span className="badge">UPCOMING</span>}</td>
+                                    <td>
+                                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                        {isThisMonth && whatsappNumber && <a href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(waMessage)}`} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm" style={{ backgroundColor: '#25D366', color: 'white', border: 'none' }}>WhatsApp</a>}
+                                        {isThisMonth && entry.email && <button className="btn btn-secondary btn-sm" onClick={() => handleSendClientEmail(entry.client, 'birthday', entry.legacy ? null : entry.contact, entry.email)}><IconMail /> Email</button>}
+                                        {isThisMonth && !entry.wished && <button className="btn btn-primary btn-sm" onClick={() => entry.legacy ? handleMarkBirthdayWished(entry.client) : handleMarkBirthdayContactWished(entry.contact)}><IconCheck /> Wished</button>}
+                                        {isThisMonth && entry.wished && entry.legacy && <button className="btn btn-secondary btn-sm" onClick={async () => {
+                                          try {
+                                            const response = await fetch('/api/clients', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...entry.client, birthday_wished: false }) });
+                                            const result = await response.json();
+                                            if (!response.ok) throw new Error(result.error || 'Unable to reset birthday status.');
+                                            await fetchData();
+                                          } catch (error) {
+                                            console.error('Unable to reset birthday status:', error);
+                                            alert(error.message || 'Unable to reset birthday status.');
                                           }
-                                        </td>
-                                        <td>
-                                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                                            {whatsappNumber && (
-                                              <a
-                                                href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(waMsg)}`}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="btn btn-secondary btn-sm"
-                                                style={{ backgroundColor: '#25D366', color: 'white', border: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                              >
-                                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                                                WhatsApp
-                                              </a>
-                                            )}
-                                            {c.email && (
-                                              <button className="btn btn-secondary btn-sm" onClick={() => handleSendClientEmail(c, 'birthday')}>
-                                                <IconMail /> Email
-                                              </button>
-                                            )}
-                                            {!c.birthday_wished ? (
-                                              <button
-                                                className="btn btn-primary btn-sm"
-                                                onClick={() => handleMarkBirthdayWished(c)}
-                                                title="Mark as wished — hides the reminder"
-                                              >
-                                                <IconCheck /> Wished
-                                              </button>
-                                            ) : (
-                                              <button
-                                                className="btn btn-secondary btn-sm"
-                                                onClick={async () => {
-                                                  await fetch('/api/clients', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...c, birthday_wished: false }) });
-                                                  fetchData();
-                                                }}
-                                                title="Reset — show reminder again"
-                                              >
-                                                ↩ Reset
-                                              </button>
-                                            )}
-                                          </div>
-                                        </td>
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
+                                        }}>↩ Reset</button>}
+                                        {!entry.legacy && <button className="btn btn-secondary btn-sm" onClick={() => handleDeleteBirthdayContact(entry.contact)} title="Remove this birthday">Remove</button>}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 );
               })()}

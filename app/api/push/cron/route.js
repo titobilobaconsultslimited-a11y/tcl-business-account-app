@@ -24,11 +24,12 @@ export async function GET(request) {
 
   try {
     const today = getLagosDate();
-    const [clients, transactions] = await Promise.all([
+    const [clients, transactions, birthdays] = await Promise.all([
       db.getClients(),
       db.getTransactions(),
+      db.getBirthdayContacts(),
     ]);
-    const notifications = getScheduledNotifications(clients, transactions, today);
+    const notifications = getScheduledNotifications(clients, transactions, today, birthdays);
     const outcomes = await Promise.all(notifications.map(async notification => {
       try {
         const result = await sendPushNotification(notification);

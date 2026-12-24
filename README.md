@@ -26,6 +26,8 @@ Enable 2-Step Verification for the Gmail account, then create an App Password in
 
 From the app, send annual returns reminders from the Annual Returns tracker, birthday wishes from Birthdays, and invoice or receipt PDFs from Invoices & Receipts. Nigerian client phone numbers are normalized to `+234` when saved and existing records are migrated; WhatsApp actions open a prefilled message for the user to review and send. Local 11-digit numbers beginning with `0` and 10-digit subscriber numbers are recognized. Other international formats are preserved, and a WhatsApp action is shown only when a usable international number is available.
 
+The Birthdays tab supports multiple registered people per business and stores each person's birth month and year. It shows the age they turn that year, reminds once per month, and enables email or WhatsApp wishes during their birth month. Birthday messages are sent manually from the tab.
+
 ## Checks
 
 - `npm test` runs unit tests for invoice calculations, date validation, signed sessions, and atomic payment records.

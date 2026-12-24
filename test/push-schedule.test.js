@@ -33,6 +33,20 @@ test('builds reminders only for selected annual-return dates and unwished birthd
   assert.equal(birthdays.body, 'Birthday');
 });
 
+test('uses one monthly notification key for unwished registered-person birthdays', () => {
+  const contacts = [
+    { person_name: 'Ada', client_name: 'Example Ltd', birth_month: 12, wished_year: null },
+    { person_name: 'Tunde', client_name: 'Example Ltd', birth_month: 12, wished_year: 2026 },
+    { person_name: 'Bola', client_name: 'Other Ltd', birth_month: 11, wished_year: null },
+  ];
+
+  const firstDay = getScheduledNotifications([], [], '2026-12-01', contacts);
+  const birthdays = firstDay.find(item => item.key === 'birthday-month:2026-12');
+  assert.equal(birthdays.body, 'Ada (Example Ltd)');
+  const secondDay = getScheduledNotifications([], [], '2026-12-02', contacts);
+  assert.equal(secondDay.find(item => item.key === 'birthday-month:2026-12').body, birthdays.body);
+});
+
 test('summarizes the previous Lagos day and excludes current-day transactions', () => {
   const notifications = getScheduledNotifications([], [
     { date: '2026-12-15', type: 'income', amount: 125000 },
