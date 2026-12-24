@@ -54,3 +54,12 @@ test('stores multiple people per business, normalizes phones, and rejects duplic
   await db.deleteBirthdayContact(first.id);
   assert.equal((await db.getBirthdayContacts()).length, 1);
 });
+
+test('claims scheduled email events once and releases failed deliveries for retry', async () => {
+  const eventKey = 'annual-returns:test-client:2026-12-24:due-today';
+
+  assert.equal(await db.claimScheduledEmailEvent(eventKey), true);
+  assert.equal(await db.claimScheduledEmailEvent(eventKey), false);
+  await db.releaseScheduledEmailEvent(eventKey);
+  assert.equal(await db.claimScheduledEmailEvent(eventKey), true);
+});
