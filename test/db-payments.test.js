@@ -156,3 +156,70 @@ test('updates receipt fields and keeps the invoice and ledger in sync', async ()
     error => error.code === 'INVALID_RECEIPT'
   );
 });
+
+test('updates invoice details and items without changing recorded payments', async () => {
+  const invoice = await db.addInvoice({
+    invoice_number: 'TEST-EDIT-INVOICE-001',
+    client_id: 'c1',
+    issue_date: '2026-12-01',
+    due_date: '2026-12-15',
+    status: 'unpaid',
+    discount: 0,
+    tax: 0,
+    total: 100,
+    amount_paid: 40,
+    cost_price: 0,
+    bank_details: 'Original bank details',
+    notes: 'Original note',
+  }, [{
+    service_id: null,
+    description: 'Original service',
+    quantity: 1,
+    unit_price: 100,
+    amount: 100,
+  }]);
+
+  const updated = await db.updateInvoice({
+    id: invoice.id,
+    client_id: 'c2',
+    issue_date: '2026-12-02',
+    due_date: '2026-12-20',
+    discount: 0,
+    tax: 0,
+    total: 120,
+    amount_paid: 40,
+    cost_price: 10,
+    bank_details: 'Updated bank details',
+    notes: 'Updated note',
+  }, [{
+    service_id: null,
+    description: 'Updated service',
+    quantity: 1,
+    unit_price: 120,
+    amount: 120,
+    cost_price: 10,
+  }]);
+
+  assert.equal(updated.client_id, 'c2');
+  assert.equal(updated.due_date, '2026-12-20');
+  assert.equal(updated.status, 'unpaid');
+  assert.equal(Number(updated.amount_paid), 40);
+  assert.equal(updated.items[0].description, 'Updated service');
+  const savedInvoice = (await db.getInvoices()).find(item => item.id === invoice.id);
+  assert.equal(Number(savedInvoice.amount_paid), 40);
+  assert.equal(savedInvoice.bank_details, 'Updated bank details');
+  assert.equal(
+    (await db.getTransactions()).find(transaction => transaction.description === `Fulfillment Cost for Invoice ${invoice.invoice_number}`).amount,
+    10
+  );
+  assert.equal(
+    (await db.getTransactions()).find(transaction => transaction.description === `Payment for Invoice ${invoice.invoice_number}`).client_id,
+    'c2'
+  );
+
+  await assert.rejects(
+    db.updateInvoice({ ...updated, total: 39 }, updated.items),
+    error => error.code === 'INVALID_INVOICE'
+  );
+  assert.equal(Number((await db.getInvoices()).find(item => item.id === invoice.id).total), 120);
+});

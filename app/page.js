@@ -102,6 +102,7 @@ export default function Home() {
   const [invoiceDiscount, setInvoiceDiscount] = useState('');
   const [invoiceTax, setInvoiceTax] = useState(7.5); // Default 7.5%
   const [invoiceNotes, setInvoiceNotes] = useState('');
+  const [editInvoice, setEditInvoice] = useState(null);
   
   // Receipt Viewer State
   const [selectedReceipt, setSelectedReceipt] = useState(null);
@@ -1115,6 +1116,100 @@ export default function Home() {
           ...payload,
         });
       }
+      await fetchData();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const openEditInvoice = (invoice) => {
+    setEditInvoice({
+      id: invoice.id,
+      invoice_number: invoice.invoice_number,
+      client_id: invoice.client_id || '',
+      issue_date: invoice.issue_date,
+      due_date: invoice.due_date,
+      discount: String(invoice.discount || 0),
+      tax: String(invoice.tax || 0),
+      bank_details: invoice.bank_details || '',
+      notes: invoice.notes || '',
+      amount_paid: Number(invoice.amount_paid || 0),
+      items: (invoice.items || []).map(item => ({
+        service_id: item.service_id || '',
+        subtype: item.subtype || '',
+        cost_price: String(item.cost_price || 0),
+        description: item.description || '',
+        quantity: Number(item.quantity),
+        unit_price: Number(item.unit_price),
+        amount: Number(item.amount),
+      })),
+    });
+    setSelectedInvoice(null);
+  };
+
+  const handleEditInvoiceItemChange = (index, field, value) => {
+    const updatedItems = [...editInvoice.items];
+    const item = { ...updatedItems[index], [field]: value };
+    if (field === 'service_id') {
+      const service = services.find(entry => entry.id === value);
+      if (service?.name === 'CAC Registration') {
+        item.subtype = 'Business Name';
+        item.description = 'CAC Registration: Business Name';
+        item.cost_price = '0';
+        item.unit_price = 40000;
+      } else if (service) {
+        item.subtype = '';
+        item.description = service.name;
+        item.cost_price = '0';
+        item.unit_price = Number(service.price);
+      } else {
+        item.subtype = '';
+        item.description = '';
+        item.cost_price = '0';
+        item.unit_price = '';
+      }
+    }
+    item.amount = Number(item.quantity) * Number(item.unit_price);
+    updatedItems[index] = item;
+    setEditInvoice({ ...editInvoice, items: updatedItems });
+  };
+
+  const handleEditInvoiceSubtypeChange = (index, subtype) => {
+    const subtypePrices = { 'Business Name': 40000, NGO: 150000, 'Limited Company': 100000 };
+    const updatedItems = [...editInvoice.items];
+    const item = { ...updatedItems[index], subtype };
+    if (subtypePrices[subtype]) {
+      item.unit_price = subtypePrices[subtype];
+      item.description = `CAC Registration: ${subtype}`;
+    }
+    item.amount = Number(item.quantity) * Number(item.unit_price);
+    updatedItems[index] = item;
+    setEditInvoice({ ...editInvoice, items: updatedItems });
+  };
+
+  const handleUpdateInvoice = async (e) => {
+    e.preventDefault();
+    if (!editInvoice) return;
+    try {
+      const res = await fetch('/api/invoices', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...editInvoice,
+          discount: Number(editInvoice.discount || 0),
+          tax: Number(editInvoice.tax || 0),
+          items: editInvoice.items.map(item => ({
+            ...item,
+            quantity: Number(item.quantity),
+            unit_price: Number(item.unit_price),
+            cost_price: Number(item.cost_price || 0),
+          })),
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || 'Unable to update invoice.');
+      setInvoices(current => current.map(invoice => invoice.id === payload.id ? payload : invoice));
+      setEditInvoice(null);
       await fetchData();
     } catch (err) {
       alert(err.message);
@@ -2326,6 +2421,9 @@ export default function Home() {
                         </div>
                         <div className="modal-footer" style={{ backgroundColor: 'var(--panel-bg)' }}>
                           <button className="btn btn-secondary" onClick={() => setSelectedInvoice(null)}>Close</button>
+                          <button className="btn btn-secondary" onClick={() => openEditInvoice(selectedInvoice)}>
+                            <IconEdit /> Edit Invoice
+                          </button>
                           <button className="btn btn-secondary" onClick={() => triggerEmailModal(
                             'invoice-print-area',
                             `Invoice-${selectedInvoice.invoice_number}.pdf`,
@@ -2762,6 +2860,9 @@ export default function Home() {
                                 <div style={{ display: 'flex', gap: '8px' }}>
                                   <button className="btn btn-secondary btn-sm" onClick={() => setSelectedInvoice(inv)} title="View Invoice">
                                     View
+                                  </button>
+                                  <button className="btn btn-secondary btn-sm" onClick={() => openEditInvoice(inv)} title="Edit Invoice">
+                                    <IconEdit /> Edit
                                   </button>
                                   {inv.status === 'unpaid' && (
                                     <button className="btn btn-secondary btn-sm" style={{color: 'var(--accent-yellow)'}} onClick={() => handleOpenEditPayment(inv)} title="Log Payment">
@@ -5224,6 +5325,135 @@ export default function Home() {
           </form>
         </div>
       )}
+
+      {/* --- POPUP MODAL: EDIT INVOICE --- */}
+      {editInvoice && (() => {
+        const subtotal = editInvoice.items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.unit_price), 0);
+        const discount = Number(editInvoice.discount || 0);
+        const total = (subtotal - discount) * (1 + Number(editInvoice.tax || 0) / 100);
+        return (
+          <div className="modal-overlay">
+            <form onSubmit={handleUpdateInvoice} className="modal-content" style={{ maxWidth: '900px', maxHeight: '90vh' }}>
+              <div className="modal-header">
+                <span className="modal-title">Edit Invoice — {editInvoice.invoice_number}</span>
+                <button type="button" className="modal-close" onClick={() => setEditInvoice(null)}>×</button>
+              </div>
+              <div className="modal-body" style={{ overflowY: 'auto' }}>
+                <div className="form-row">
+                  <div className="form-group">
+                    <label>Client</label>
+                    <select value={editInvoice.client_id} onChange={(e) => setEditInvoice({ ...editInvoice, client_id: e.target.value })}>
+                      <option value="">-- No Client --</option>
+                      {clients.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Invoice Number</label>
+                    <input type="text" value={editInvoice.invoice_number} disabled />
+                  </div>
+                </div>
+                <div className="form-row">
+                  <div className="form-group">
+                    <label>Issue Date</label>
+                    <input type="date" required value={editInvoice.issue_date} onChange={(e) => setEditInvoice({ ...editInvoice, issue_date: e.target.value })} />
+                  </div>
+                  <div className="form-group">
+                    <label>Due Date</label>
+                    <input type="date" required min={editInvoice.issue_date} value={editInvoice.due_date} onChange={(e) => setEditInvoice({ ...editInvoice, due_date: e.target.value })} />
+                  </div>
+                </div>
+
+                <div style={{ margin: '12px 0' }}>
+                  <label style={{ display: 'block', marginBottom: '8px', fontWeight: '600' }}>Invoice Line Items</label>
+                  {editInvoice.items.map((item, index) => (
+                    <div key={index} style={{ marginBottom: '12px', padding: '12px', border: '1px solid var(--border-color)', borderRadius: '6px' }}>
+                      <div className="form-row">
+                        <div className="form-group">
+                          <label>Service</label>
+                          <select value={item.service_id} onChange={(e) => handleEditInvoiceItemChange(index, 'service_id', e.target.value)}>
+                            <option value="">-- Choose --</option>
+                            {services.map(service => <option key={service.id} value={service.id}>{service.name}</option>)}
+                          </select>
+                        </div>
+                        <div className="form-group">
+                          <label>Description</label>
+                          <input type="text" required value={item.description} onChange={(e) => handleEditInvoiceItemChange(index, 'description', e.target.value)} />
+                        </div>
+                      </div>
+                      {services.find(service => service.id === item.service_id)?.name === 'CAC Registration' && (
+                        <div className="form-group">
+                          <label>CAC Subtype</label>
+                          <select value={item.subtype || ''} onChange={(e) => handleEditInvoiceSubtypeChange(index, e.target.value)}>
+                            <option value="">-- Choose Subtype --</option>
+                            <option value="Business Name">Business Name</option>
+                            <option value="NGO">NGO</option>
+                            <option value="Limited Company">Limited Company</option>
+                          </select>
+                        </div>
+                      )}
+                      <div className="form-row">
+                        <div className="form-group">
+                          <label>Quantity</label>
+                          <input type="number" required min="0.01" step="any" value={item.quantity} onChange={(e) => handleEditInvoiceItemChange(index, 'quantity', e.target.value)} />
+                        </div>
+                        <div className="form-group">
+                          <label>Unit Price (₦)</label>
+                          <input type="number" required min="0" step="any" value={item.unit_price} onChange={(e) => handleEditInvoiceItemChange(index, 'unit_price', e.target.value)} />
+                        </div>
+                        <div className="form-group">
+                          <label>Unit Cost (₦)</label>
+                          <input type="number" min="0" step="any" value={item.cost_price} onChange={(e) => handleEditInvoiceItemChange(index, 'cost_price', e.target.value)} />
+                        </div>
+                        <div className="form-group" style={{ display: 'flex', alignItems: 'end' }}>
+                          <button type="button" className="btn btn-danger btn-sm" disabled={editInvoice.items.length === 1} onClick={() => setEditInvoice({
+                            ...editInvoice,
+                            items: editInvoice.items.filter((_, itemIndex) => itemIndex !== index),
+                          })}>
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditInvoice({
+                    ...editInvoice,
+                    items: [...editInvoice.items, { service_id: '', subtype: '', cost_price: '0', description: '', quantity: 1, unit_price: '', amount: 0 }],
+                  })}>
+                    <IconPlus /> Add Row
+                  </button>
+                </div>
+
+                <div className="form-row">
+                  <div className="form-group">
+                    <label>Discount (₦)</label>
+                    <input type="number" min="0" step="any" value={editInvoice.discount} onChange={(e) => setEditInvoice({ ...editInvoice, discount: e.target.value })} />
+                  </div>
+                  <div className="form-group">
+                    <label>Tax Rate (%)</label>
+                    <input type="number" min="0" max="100" step="any" value={editInvoice.tax} onChange={(e) => setEditInvoice({ ...editInvoice, tax: e.target.value })} />
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label>Bank Details</label>
+                  <input type="text" value={editInvoice.bank_details} onChange={(e) => setEditInvoice({ ...editInvoice, bank_details: e.target.value })} />
+                </div>
+                <div className="form-group">
+                  <label>Notes / Terms</label>
+                  <textarea rows="3" value={editInvoice.notes} onChange={(e) => setEditInvoice({ ...editInvoice, notes: e.target.value })} />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px', backgroundColor: 'var(--panel-bg)', borderRadius: '6px' }}>
+                  <span>Updated invoice total: <strong>{formatMoney(total)}</strong></span>
+                  <span>Already paid: <strong>{formatMoney(editInvoice.amount_paid)}</strong></span>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setEditInvoice(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Save Invoice</button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* --- POPUP MODAL: LOG INVOICE PAYMENT (PARTIAL / FULL) --- */}
       {isEditPaymentModalOpen && editPaymentInvoice && (() => {

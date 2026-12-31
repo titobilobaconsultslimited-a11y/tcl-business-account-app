@@ -157,6 +157,89 @@ export async function PUT(request) {
   }
 }
 
+export async function PATCH(request) {
+  const unauthorized = requireAuthentication(request);
+  if (unauthorized) return unauthorized;
+  try {
+    const body = await request.json();
+    const { id, client_id, issue_date, due_date, discount, tax, bank_details, notes, items } = body;
+
+    if (typeof id !== 'string' || !id ||
+        (client_id !== null && typeof client_id !== 'string') ||
+        !isIsoDate(issue_date) || !isIsoDate(due_date) || due_date < issue_date ||
+        !Array.isArray(items) || items.length === 0 || items.length > 100) {
+      return NextResponse.json({ error: 'Missing required invoice fields or items' }, { status: 400 });
+    }
+
+    if (client_id && !(await db.getClients()).some(client => client.id === client_id)) {
+      return NextResponse.json({ error: 'Client not found.' }, { status: 400 });
+    }
+
+    const normalizedItems = [];
+    for (const item of items) {
+      const quantity = Number(item.quantity);
+      const unitPrice = toCurrency(Number(item.unit_price));
+      const costPrice = toCurrency(Number(item.cost_price || 0));
+      const amount = unitPrice === null ? null : toCurrency(quantity * unitPrice);
+      if (typeof item.description !== 'string' || !item.description.trim() ||
+          !Number.isFinite(quantity) || quantity <= 0 ||
+          unitPrice === null || unitPrice < 0 ||
+          costPrice === null || costPrice < 0 || amount === null) {
+        return NextResponse.json({ error: 'Each invoice item needs a description, positive quantity, and valid prices.' }, { status: 400 });
+      }
+      normalizedItems.push({
+        service_id: item.service_id || null,
+        subtype: item.subtype || null,
+        cost_price: costPrice,
+        description: item.description.trim(),
+        quantity,
+        unit_price: unitPrice,
+        amount,
+      });
+    }
+
+    const discountAmount = toCurrency(Number(discount || 0));
+    const taxRate = Number(tax || 0);
+    let invoiceTotal;
+    try {
+      if (discountAmount === null) throw new RangeError('Discount is outside the supported range.');
+      invoiceTotal = calculateInvoiceTotals(normalizedItems, discountAmount, taxRate).total;
+    } catch (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    if (invoiceTotal <= 0) {
+      return NextResponse.json({ error: 'The invoice total must be greater than zero.' }, { status: 400 });
+    }
+
+    const costPrice = toCurrency(normalizedItems.reduce((sum, item) => sum + item.cost_price, 0));
+    if (costPrice === null) {
+      return NextResponse.json({ error: 'Invoice cost price is outside the supported range.' }, { status: 400 });
+    }
+
+    const invoice = await db.updateInvoice({
+      id,
+      client_id: client_id || null,
+      issue_date,
+      due_date,
+      discount: discountAmount,
+      tax: taxRate,
+      total: invoiceTotal,
+      bank_details: typeof bank_details === 'string' ? bank_details : '',
+      notes: typeof notes === 'string' ? notes : '',
+      cost_price: costPrice,
+    }, normalizedItems);
+    return NextResponse.json(invoice);
+  } catch (error) {
+    if (error.code === 'INVOICE_NOT_FOUND') {
+      return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
+    }
+    if (error.code === 'INVALID_INVOICE') {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
 export async function DELETE(request) {
   const unauthorized = requireAuthentication(request);
   if (unauthorized) return unauthorized;
