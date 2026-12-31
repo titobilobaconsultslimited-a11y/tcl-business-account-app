@@ -99,3 +99,60 @@ test('records invoice, receipt, and ledger amounts together and rejects overpaym
     .reduce((sum, transaction) => sum + Number(transaction.amount), 0), 100);
   assert.equal(invoiceReceipts.find(receipt => receipt.payment_method === 'Cash').amount, 49.99);
 });
+
+test('updates receipt fields and keeps the invoice and ledger in sync', async () => {
+  const invoice = await db.addInvoice({
+    invoice_number: 'TEST-EDIT-RECEIPT-001',
+    client_id: 'c1',
+    issue_date: '2026-11-01',
+    due_date: '2026-11-15',
+    status: 'unpaid',
+    discount: 0,
+    tax: 0,
+    total: 200,
+    amount_paid: 50,
+    cost_price: 0,
+    bank_details: '',
+    notes: '',
+  }, [{
+    service_id: null,
+    description: 'Editable receipt test',
+    quantity: 1,
+    unit_price: 200,
+    amount: 200,
+  }]);
+
+  const initialReceipt = (await db.getReceipts()).find(receipt => receipt.invoice_id === invoice.id);
+  assert.ok(initialReceipt);
+
+  const updated = await db.updateReceipt({
+    id: initialReceipt.id,
+    paymentDate: '2026-11-03',
+    amount: 75,
+    paymentMethod: 'Cash',
+  });
+
+  const savedInvoice = (await db.getInvoices()).find(item => item.id === invoice.id);
+  const savedReceipt = (await db.getReceipts()).find(receipt => receipt.id === initialReceipt.id);
+  const matchingTransactions = (await db.getTransactions()).filter(transaction =>
+    transaction.description.includes(invoice.invoice_number)
+  );
+
+  assert.equal(updated.amount, 75);
+  assert.equal(updated.payment_method, 'Cash');
+  assert.equal(savedReceipt.payment_date, '2026-11-03');
+  assert.equal(Number(savedInvoice.amount_paid), 75);
+  assert.equal(savedInvoice.status, 'unpaid');
+  assert.equal(matchingTransactions.find(transaction => Number(transaction.amount) === 75)?.account, 'Cash');
+  assert.equal(matchingTransactions.find(transaction => Number(transaction.amount) === 75)?.date, '2026-11-03');
+
+  await assert.rejects(
+    db.updateReceipt({
+      id: initialReceipt.id,
+      paymentDate: '2026-11-03',
+      amount: 201,
+      paymentMethod: 'Bank Transfer',
+    }),
+    error => error.code === 'INVALID_RECEIPT'
+  );
+});

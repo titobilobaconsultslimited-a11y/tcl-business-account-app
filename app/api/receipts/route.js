@@ -51,3 +51,36 @@ export async function POST(request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
+
+export async function PUT(request) {
+  const unauthorized = requireAuthentication(request);
+  if (unauthorized) return unauthorized;
+  try {
+    const body = await request.json();
+    const { id, payment_date, amount, payment_method } = body;
+    const paymentAmount = Number(amount);
+
+    if (typeof id !== 'string' || !id ||
+        !isIsoDate(payment_date) ||
+        !Number.isFinite(paymentAmount) || paymentAmount <= 0 ||
+        !['Bank Transfer', 'Cash', 'POS', 'Cheque'].includes(payment_method)) {
+      return NextResponse.json({ error: 'Missing required receipt fields' }, { status: 400 });
+    }
+
+    const receipt = await db.updateReceipt({
+      id,
+      paymentDate: payment_date,
+      amount: paymentAmount,
+      paymentMethod: payment_method,
+    });
+    return NextResponse.json(receipt);
+  } catch (error) {
+    if (error.code === 'RECEIPT_NOT_FOUND') {
+      return NextResponse.json({ error: 'Receipt not found.' }, { status: 404 });
+    }
+    if (error.code === 'INVALID_RECEIPT') {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}

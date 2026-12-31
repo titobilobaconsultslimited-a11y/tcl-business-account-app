@@ -107,6 +107,8 @@ export default function Home() {
   const [selectedReceipt, setSelectedReceipt] = useState(null);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   const [invoiceAmountPaid, setInvoiceAmountPaid] = useState('');
+  const [isEditReceiptModalOpen, setIsEditReceiptModalOpen] = useState(false);
+  const [editReceipt, setEditReceipt] = useState(null);
 
   // Report Builder State
   const currentMonthStr = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
@@ -1075,6 +1077,47 @@ export default function Home() {
       }
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const openEditReceipt = (receipt) => {
+    setEditReceipt({
+      id: receipt.id,
+      receipt_number: receipt.receipt_number,
+      payment_date: receipt.payment_date,
+      amount: String(receipt.amount),
+      payment_method: receipt.payment_method,
+    });
+    setIsEditReceiptModalOpen(true);
+  };
+
+  const handleUpdateReceipt = async (e) => {
+    e.preventDefault();
+    if (!editReceipt) return;
+    try {
+      const res = await fetch('/api/receipts', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: editReceipt.id,
+          payment_date: editReceipt.payment_date,
+          amount: Number(editReceipt.amount),
+          payment_method: editReceipt.payment_method,
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || 'Unable to update receipt.');
+      setIsEditReceiptModalOpen(false);
+      setEditReceipt(null);
+      if (selectedReceipt?.id === payload.id) {
+        setSelectedReceipt({
+          ...selectedReceipt,
+          ...payload,
+        });
+      }
+      await fetchData();
+    } catch (err) {
+      alert(err.message);
     }
   };
 
@@ -2386,6 +2429,9 @@ export default function Home() {
                         </div>
                         <div className="modal-footer" style={{ backgroundColor: 'var(--panel-bg)' }}>
                           <button className="btn btn-secondary" onClick={() => setSelectedReceipt(null)}>Close</button>
+                          <button className="btn btn-secondary" onClick={() => openEditReceipt(selectedReceipt)}>
+                            <IconEdit /> Edit Receipt
+                          </button>
                           <button className="btn btn-secondary" onClick={() => triggerEmailModal(
                             'receipt-print-area',
                             `Receipt-${selectedReceipt.receipt_number}.pdf`,
@@ -2779,13 +2825,22 @@ export default function Home() {
                               <td>{receipt.payment_method}</td>
                               <td><strong>{formatMoney(receipt.amount)}</strong></td>
                               <td>
-                                <button
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => setSelectedReceipt(receipt)}
-                                  title="View receipt"
-                                >
-                                  View
-                                </button>
+                                <div style={{ display: 'flex', gap: '6px' }}>
+                                  <button
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => setSelectedReceipt(receipt)}
+                                    title="View receipt"
+                                  >
+                                    View
+                                  </button>
+                                  <button
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openEditReceipt(receipt)}
+                                    title="Edit receipt"
+                                  >
+                                    <IconEdit />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -5113,6 +5168,58 @@ export default function Home() {
               <button type="submit" className="btn btn-primary" disabled={emailSending}>
                 {emailSending ? 'Generating & Sending...' : 'Send PDF'}
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* --- POPUP MODAL: EDIT RECEIPT --- */}
+      {isEditReceiptModalOpen && editReceipt && (
+        <div className="modal-overlay">
+          <form onSubmit={handleUpdateReceipt} className="modal-content" style={{ maxWidth: '480px' }}>
+            <div className="modal-header">
+              <span className="modal-title">Edit Receipt — {editReceipt.receipt_number}</span>
+              <button type="button" className="modal-close" onClick={() => { setIsEditReceiptModalOpen(false); setEditReceipt(null); }}>×</button>
+            </div>
+            <div className="modal-body">
+              <div className="form-group">
+                <label>Amount Settled (₦) <span style={{ color: 'var(--accent-red)' }}>*</span></label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  step="any"
+                  value={editReceipt.amount}
+                  onChange={(e) => setEditReceipt({ ...editReceipt, amount: e.target.value })}
+                />
+              </div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Receipt Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={editReceipt.payment_date}
+                    onChange={(e) => setEditReceipt({ ...editReceipt, payment_date: e.target.value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Payment Method</label>
+                  <select
+                    value={editReceipt.payment_method}
+                    onChange={(e) => setEditReceipt({ ...editReceipt, payment_method: e.target.value })}
+                  >
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Cash">Cash</option>
+                    <option value="POS">POS</option>
+                    <option value="Cheque">Cheque</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" onClick={() => { setIsEditReceiptModalOpen(false); setEditReceipt(null); }}>Cancel</button>
+              <button type="submit" className="btn btn-primary">Save Changes</button>
             </div>
           </form>
         </div>
