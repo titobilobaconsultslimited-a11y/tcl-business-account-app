@@ -5,6 +5,16 @@ import PwaInstallPrompt from './pwa-install-prompt';
 import PushNotifications from './push-notifications';
 const { getWhatsAppPhoneNumber, normalizeNigeriaPhone } = require('@/lib/phone');
 const { formatOrdinal, getBirthdayAge } = require('@/lib/birthday');
+const {
+  POST_INCORPORATION_PRESETS,
+  DEFAULT_SUBTYPE_PRICES,
+  detectInvoiceItemKind,
+  getAvailableDashboardYears,
+  getNextInvoiceNumberForYear,
+  calculateAnnualReturnsDueDate,
+  computeYearFinancials,
+  computeReceiptServiceStats,
+} = require('@/lib/service-stats');
 
 // --- INLINE SVG ICONS FOR ZERO-DEPENDENCY SPEED & SSR SAFETY ---
 const IconDashboard = () => <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>;
@@ -66,7 +76,7 @@ export default function Home() {
 
   // Form Inputs
   const [newTx, setNewTx] = useState({ type: 'income', category: 'Service Revenue', amount: '', date: new Date().toISOString().split('T')[0], description: '', account: 'Bank', client_id: '', service_id: '' });
-  const [newClient, setNewClient] = useState({ name: '', email: '', phone: '', address: '', registration_type: '', registration_date: '', annual_returns_due_date: '', annual_returns_status: 'pending', birthday: '' });
+  const [newClient, setNewClient] = useState({ name: '', director_name: '', email: '', phone: '', address: '', registration_type: '', registration_number: '', registration_date: '', annual_returns_due_date: '', annual_returns_status: 'pending', birthday: '' });
   const [newBirthdayContact, setNewBirthdayContact] = useState({ client_id: '', person_name: '', role: 'DIRECTOR', birth_month: '', birth_year: '', email: '', phone: '' });
   const [newService, setNewService] = useState({ name: '', price: '', description: '' });
   const [editService, setEditService] = useState({ id: '', name: '', price: '', description: '' });
@@ -94,11 +104,50 @@ export default function Home() {
   const [arCategoryFilter, setArCategoryFilter] = useState('all');
   const [arYearFilter, setArYearFilter] = useState('all');
 
+  // Dashboard Year & Archive State (defaults to current year, e.g., 2027)
+  const currentCalendarYear = new Date().getFullYear();
+  const [dashboardYear, setDashboardYear] = useState(currentCalendarYear);
+  const [showAllARRecords, setShowAllARRecords] = useState(false);
+  const [showAllNewRegRecords, setShowAllNewRegRecords] = useState(false);
+
+  const emptyExternalBusiness = {
+    name: '',
+    director_name: '',
+    registration_type: 'Business Name',
+    registration_number: '',
+    registration_date: '',
+    annual_returns_due_date: '',
+    email: '',
+    phone: '',
+    address: '',
+  };
+
   // Invoice Builder State
+  const [invoiceClientMode, setInvoiceClientMode] = useState('existing'); // 'existing' | 'new'
+  const [invoiceNewBusiness, setInvoiceNewBusiness] = useState(emptyExternalBusiness);
   const [invoiceClient, setInvoiceClient] = useState('');
   const [invoiceIssueDate, setInvoiceIssueDate] = useState(new Date().toISOString().split('T')[0]);
   const [invoiceDueDate, setInvoiceDueDate] = useState(new Date(new Date().getTime() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
-  const [invoiceItems, setInvoiceItems] = useState([{ service_id: '', subtype: '', cost_price: '', description: '', quantity: 1, unit_price: '', amount: 0 }]);
+  const [invoiceItems, setInvoiceItems] = useState([{ service_id: '', item_kind: '', subtype: '', cost_price: '', description: '', quantity: 1, unit_price: '', amount: 0 }]);
+
+  // Independent Receipt Modal State
+  const [isIndependentReceiptOpen, setIsIndependentReceiptOpen] = useState(false);
+  const [receiptSaving, setReceiptSaving] = useState(false);
+  const [receiptClientMode, setReceiptClientMode] = useState('new'); // 'existing' | 'new'
+  const [receiptClientId, setReceiptClientId] = useState('');
+  const [receiptNewBusiness, setReceiptNewBusiness] = useState(emptyExternalBusiness);
+  const [receiptPaymentDate, setReceiptPaymentDate] = useState(new Date().toISOString().split('T')[0]);
+  const [receiptPaymentMethod, setReceiptPaymentMethod] = useState('Bank Transfer');
+  const [receiptNotes, setReceiptNotes] = useState('');
+  const [receiptItem, setReceiptItem] = useState({
+    service_id: '',
+    item_kind: 'annual_returns',
+    subtype: 'Business Name',
+    description: 'Annual Returns: Business Name',
+    quantity: 1,
+    unit_price: DEFAULT_SUBTYPE_PRICES.annual_returns['Business Name'],
+    cost_price: 0,
+  });
   const [invoiceDiscount, setInvoiceDiscount] = useState('');
   const [invoiceTax, setInvoiceTax] = useState(7.5); // Default 7.5%
   const [invoiceNotes, setInvoiceNotes] = useState('');
@@ -307,24 +356,12 @@ export default function Home() {
 
   const renderDashboardCharts = useCallback(() => {
     destroyCharts();
-    
-    // Aggregate Monthly Income Trend
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const monthlyIncome = Array(12).fill(0);
-    const monthlyExpenses = Array(12).fill(0);
 
-    transactions.forEach(tx => {
-      const dateObj = new Date(tx.date);
-      const year = dateObj.getFullYear();
-      // Only chart for year 2026 as designed
-      if (year === 2026) {
-        const monthIndex = dateObj.getMonth();
-        if (tx.type === 'income') {
-          monthlyIncome[monthIndex] += Number(tx.amount);
-        } else {
-          monthlyExpenses[monthIndex] += Number(tx.amount);
-        }
-      }
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const { monthlyIncome, monthlyExpenses, expenseCategories } = computeYearFinancials({
+      year: dashboardYear,
+      transactions,
+      invoices,
     });
 
     const isDark = theme === 'dark';
@@ -340,7 +377,7 @@ export default function Home() {
           labels: months,
           datasets: [
             {
-              label: 'Revenue',
+              label: `${dashboardYear} Revenue`,
               data: monthlyIncome,
               borderColor: '#10B981',
               backgroundColor: 'rgba(16, 185, 129, 0.1)',
@@ -349,7 +386,7 @@ export default function Home() {
               tension: 0.35
             },
             {
-              label: 'Expenses',
+              label: `${dashboardYear} Expenses`,
               data: monthlyExpenses,
               borderColor: '#EF4444',
               backgroundColor: 'rgba(239, 68, 68, 0.05)',
@@ -374,6 +411,7 @@ export default function Home() {
               ticks: { color: textColor, font: { family: 'Outfit' } }
             },
             y: {
+              beginAtZero: true,
               grid: { color: gridColor },
               ticks: { 
                 color: textColor, 
@@ -385,14 +423,6 @@ export default function Home() {
         }
       });
     }
-
-    // Aggregate Expense Category Breakdown
-    const expenseCategories = {};
-    transactions.forEach(tx => {
-      if (tx.type === 'expense') {
-        expenseCategories[tx.category] = (expenseCategories[tx.category] || 0) + Number(tx.amount);
-      }
-    });
 
     const expenseLabels = Object.keys(expenseCategories);
     const expenseValues = Object.values(expenseCategories);
@@ -425,7 +455,7 @@ export default function Home() {
         }
       });
     }
-  }, [destroyCharts, theme, transactions]);
+  }, [destroyCharts, theme, transactions, invoices, dashboardYear]);
 
   // RENDER CHARTS
   useEffect(() => {
@@ -597,7 +627,7 @@ export default function Home() {
       });
       if (res.ok) {
         setIsClientModalOpen(false);
-        setNewClient({ name: '', email: '', phone: '', address: '', registration_type: '', registration_date: '', annual_returns_due_date: '', annual_returns_status: 'pending', birthday: '' });
+        setNewClient({ name: '', director_name: '', email: '', phone: '', address: '', registration_type: '', registration_number: '', registration_date: '', annual_returns_due_date: '', annual_returns_status: 'pending', birthday: '' });
         fetchData();
       }
     } catch (err) {
@@ -817,56 +847,89 @@ export default function Home() {
   // --- INVOICE WORKSPACE ACTIONS ---
   const handleInvoiceItemChange = (index, field, value) => {
     const updated = [...invoiceItems];
-    updated[index][field] = value;
-    
+    updated[index] = { ...updated[index], [field]: value };
+
     if (field === 'service_id') {
-      const service = services.find(s => s.id === value);
-      if (service) {
-        updated[index].unit_price = Number(service.price);
-        updated[index].description = service.name;
-        
-        if (service.name === 'CAC Registration') {
-          updated[index].subtype = 'Business Name';
-          updated[index].unit_price = 40000;
-          updated[index].description = 'CAC Registration: Business Name';
-          updated[index].cost_price = 0;
+      if (value === '__preset:annual_returns') {
+        updated[index].service_id = '';
+        updated[index].item_kind = 'annual_returns';
+        updated[index].subtype = 'Business Name';
+        updated[index].unit_price = DEFAULT_SUBTYPE_PRICES.annual_returns['Business Name'];
+        updated[index].description = 'Annual Returns: Business Name';
+        updated[index].cost_price = 0;
+      } else if (value === '__preset:new_registration') {
+        const cacService = services.find(s => s.name === 'CAC Registration');
+        updated[index].service_id = cacService ? cacService.id : '';
+        updated[index].item_kind = 'new_registration';
+        updated[index].subtype = 'Business Name';
+        updated[index].unit_price = DEFAULT_SUBTYPE_PRICES.new_registration['Business Name'];
+        updated[index].description = 'CAC Registration: Business Name';
+        updated[index].cost_price = 0;
+      } else if (value === '__preset:post_incorp') {
+        updated[index].service_id = '';
+        updated[index].item_kind = 'post_incorp';
+        updated[index].subtype = '';
+        updated[index].description = `Post-Incorporation: ${POST_INCORPORATION_PRESETS[0]}`;
+        updated[index].unit_price = '';
+        updated[index].cost_price = 0;
+      } else {
+        const service = services.find(s => s.id === value);
+        if (service) {
+          updated[index].unit_price = Number(service.price);
+          updated[index].description = service.name;
+          const detected = detectInvoiceItemKind({ service_id: service.id, description: service.name }, services);
+          if (detected === 'new_registration') {
+            updated[index].item_kind = 'new_registration';
+            updated[index].subtype = 'Business Name';
+            updated[index].unit_price = DEFAULT_SUBTYPE_PRICES.new_registration['Business Name'];
+            updated[index].description = 'CAC Registration: Business Name';
+            updated[index].cost_price = 0;
+          } else if (detected === 'annual_returns') {
+            updated[index].item_kind = 'annual_returns';
+            updated[index].subtype = 'Business Name';
+            updated[index].unit_price = DEFAULT_SUBTYPE_PRICES.annual_returns['Business Name'];
+            updated[index].description = 'Annual Returns: Business Name';
+            updated[index].cost_price = 0;
+          } else {
+            updated[index].item_kind = detected;
+            updated[index].subtype = '';
+            updated[index].cost_price = 0;
+          }
         } else {
+          updated[index].item_kind = '';
           updated[index].subtype = '';
           updated[index].cost_price = 0;
+          updated[index].unit_price = 0;
+          updated[index].description = '';
         }
-      } else {
-        updated[index].subtype = '';
-        updated[index].cost_price = 0;
-        updated[index].unit_price = 0;
-        updated[index].description = '';
       }
     }
-    
-    updated[index].amount = Number(updated[index].quantity) * Number(updated[index].unit_price);
+
+    updated[index].amount = Number(updated[index].quantity || 0) * Number(updated[index].unit_price || 0);
     setInvoiceItems(updated);
   };
 
-  const handleInvoiceItemSubtypeChange = (index, subtype) => {
+  const handleInvoiceItemSubtypeChange = (index, subtype, kindOverride = '') => {
     const updated = [...invoiceItems];
-    updated[index].subtype = subtype;
-    
-    if (subtype === 'Business Name') {
-      updated[index].unit_price = 40000;
-      updated[index].description = 'CAC Registration: Business Name';
-    } else if (subtype === 'NGO') {
-      updated[index].unit_price = 150000;
-      updated[index].description = 'CAC Registration: NGO';
-    } else if (subtype === 'Limited Company') {
-      updated[index].unit_price = 100000;
-      updated[index].description = 'CAC Registration: Limited Company';
+    const kind = kindOverride || updated[index].item_kind || detectInvoiceItemKind(updated[index], services);
+    updated[index] = { ...updated[index], subtype, item_kind: kind };
+
+    if (kind === 'annual_returns') {
+      const defaultPrice = DEFAULT_SUBTYPE_PRICES.annual_returns[subtype];
+      if (defaultPrice !== undefined) updated[index].unit_price = defaultPrice;
+      updated[index].description = subtype ? `Annual Returns: ${subtype}` : 'Annual Returns';
+    } else {
+      const defaultPrice = DEFAULT_SUBTYPE_PRICES.new_registration[subtype];
+      if (defaultPrice !== undefined) updated[index].unit_price = defaultPrice;
+      updated[index].description = subtype ? `CAC Registration: ${subtype}` : 'CAC Registration';
     }
-    
-    updated[index].amount = Number(updated[index].quantity) * Number(updated[index].unit_price);
+
+    updated[index].amount = Number(updated[index].quantity || 0) * Number(updated[index].unit_price || 0);
     setInvoiceItems(updated);
   };
 
   const addInvoiceItemRow = () => {
-    setInvoiceItems([...invoiceItems, { service_id: '', subtype: '', cost_price: '', description: '', quantity: 1, unit_price: '', amount: 0 }]);
+    setInvoiceItems([...invoiceItems, { service_id: '', item_kind: '', subtype: '', cost_price: '', description: '', quantity: 1, unit_price: '', amount: 0 }]);
   };
 
   const removeInvoiceItemRow = (index) => {
@@ -880,12 +943,9 @@ export default function Home() {
   const invoiceTaxAmount = (invoiceSubtotal - Number(invoiceDiscount || 0)) * (invoiceTax / 100);
   const invoiceTotal = invoiceSubtotal - Number(invoiceDiscount || 0) + invoiceTaxAmount;
 
-  // Auto-generate invoice number
+  // Auto-generate invoice number scoped to the issue date's year (e.g. TCL-2027-001)
   const getNextInvoiceNumber = () => {
-    const year = new Date().getFullYear();
-    const count = invoices.length + 1;
-    const padded = String(count).padStart(3, '0');
-    return `TCL-${year}-${padded}`;
+    return getNextInvoiceNumberForYear(invoices, invoiceIssueDate);
   };
 
   const getAnnualReturnDetails = (client) => {
@@ -905,14 +965,14 @@ export default function Home() {
     const serviceFee = 3000;
     let penalty = 0;
     
-    const today = new Date('2026-08-26');
+    const nowDate = new Date();
     const due = new Date(dueDateStr);
     
-    const isOverdue = today > due;
+    const isOverdue = nowDate > due;
     
     if (isOverdue) {
       const dueYear = due.getFullYear();
-      const yearsOverdue = Math.max(1, 2026 - dueYear);
+      const yearsOverdue = Math.max(1, nowDate.getFullYear() - dueYear);
       penalty = 5000 * yearsOverdue;
     }
     
@@ -988,11 +1048,15 @@ export default function Home() {
   };
 
   const handleCreateInvoice = async (status = 'unpaid') => {
-    if (!invoiceClient) {
-      alert('Please select a client first');
+    if (invoiceClientMode === 'existing' && !invoiceClient) {
+      alert('Please select a client first, or switch to "New / External Business".');
       return;
     }
-    
+    if (invoiceClientMode === 'new' && !invoiceNewBusiness.name.trim()) {
+      alert('Please enter the business / entity name.');
+      return;
+    }
+
     const invoiceNum = getNextInvoiceNumber();
     
     // Determine status based on payment or button
@@ -1009,7 +1073,8 @@ export default function Home() {
     
     const invoiceData = {
       invoice_number: invoiceNum,
-      client_id: invoiceClient,
+      client_id: invoiceClientMode === 'existing' ? invoiceClient : null,
+      ...(invoiceClientMode === 'new' ? { new_client: invoiceNewBusiness } : {}),
       issue_date: invoiceIssueDate,
       due_date: invoiceDueDate,
       status: finalStatus,
@@ -1039,10 +1104,13 @@ export default function Home() {
       });
 
       if (res.ok) {
-        alert(`Invoice ${invoiceNum} created successfully!`);
+        const addedToAR = invoiceClientMode === 'new' && invoiceNewBusiness.registration_type && invoiceNewBusiness.registration_date;
+        alert(`Invoice ${invoiceNum} created successfully!${addedToAR ? '\nThe new business has also been added to your Annual Returns reminder tracker.' : ''}`);
         // Reset builder
         setInvoiceClient('');
-        setInvoiceItems([{ service_id: '', subtype: '', cost_price: '', description: '', quantity: 1, unit_price: '', amount: 0 }]);
+        setInvoiceClientMode('existing');
+        setInvoiceNewBusiness(emptyExternalBusiness);
+        setInvoiceItems([{ service_id: '', item_kind: '', subtype: '', cost_price: '', description: '', quantity: 1, unit_price: '', amount: 0 }]);
         setInvoiceDiscount('');
         setInvoiceAmountPaid('');
         setInvoiceNotes('');
@@ -1055,6 +1123,293 @@ export default function Home() {
     } catch (err) {
       console.error(err);
     }
+  };
+
+  const handleOpenIndependentReceipt = () => {
+    setReceiptClientMode('new');
+    setReceiptClientId('');
+    setReceiptNewBusiness(emptyExternalBusiness);
+    setReceiptPaymentDate(new Date().toISOString().split('T')[0]);
+    setReceiptPaymentMethod('Bank Transfer');
+    setReceiptNotes('');
+    setReceiptItem({
+      service_id: '',
+      item_kind: 'annual_returns',
+      subtype: 'Business Name',
+      description: 'Annual Returns: Business Name',
+      quantity: 1,
+      unit_price: DEFAULT_SUBTYPE_PRICES.annual_returns['Business Name'],
+      cost_price: 0,
+    });
+    setIsIndependentReceiptOpen(true);
+  };
+
+  const handleReceiptServiceSelect = (value) => {
+    if (value === '__preset:annual_returns') {
+      const subtype = receiptClientMode === 'new' && receiptNewBusiness.registration_type
+        ? receiptNewBusiness.registration_type
+        : (receiptItem.subtype || 'Business Name');
+      setReceiptItem({
+        ...receiptItem,
+        service_id: '',
+        item_kind: 'annual_returns',
+        subtype,
+        description: `Annual Returns: ${subtype}`,
+        unit_price: DEFAULT_SUBTYPE_PRICES.annual_returns[subtype] ?? 8500,
+        cost_price: 0,
+      });
+    } else if (value === '__preset:new_registration') {
+      const cacService = services.find(s => s.name === 'CAC Registration');
+      const subtype = receiptClientMode === 'new' && receiptNewBusiness.registration_type
+        ? receiptNewBusiness.registration_type
+        : (receiptItem.subtype || 'Business Name');
+      setReceiptItem({
+        ...receiptItem,
+        service_id: cacService ? cacService.id : '',
+        item_kind: 'new_registration',
+        subtype,
+        description: `CAC Registration: ${subtype}`,
+        unit_price: DEFAULT_SUBTYPE_PRICES.new_registration[subtype] ?? 40000,
+        cost_price: 0,
+      });
+    } else if (value === '__preset:post_incorp') {
+      setReceiptItem({
+        ...receiptItem,
+        service_id: '',
+        item_kind: 'post_incorp',
+        subtype: '',
+        description: `Post-Incorporation: ${POST_INCORPORATION_PRESETS[0]}`,
+        unit_price: '',
+        cost_price: 0,
+      });
+    } else {
+      const service = services.find(s => s.id === value);
+      if (service) {
+        const detected = detectInvoiceItemKind({ service_id: service.id, description: service.name }, services);
+        if (detected === 'new_registration' || detected === 'annual_returns') {
+          const subtype = receiptClientMode === 'new' && receiptNewBusiness.registration_type
+            ? receiptNewBusiness.registration_type
+            : 'Business Name';
+          const table = DEFAULT_SUBTYPE_PRICES[detected];
+          setReceiptItem({
+            ...receiptItem,
+            service_id: service.id,
+            item_kind: detected,
+            subtype,
+            description: `${detected === 'annual_returns' ? 'Annual Returns' : 'CAC Registration'}: ${subtype}`,
+            unit_price: table[subtype],
+            cost_price: 0,
+          });
+        } else {
+          setReceiptItem({
+            ...receiptItem,
+            service_id: service.id,
+            item_kind: detected,
+            subtype: '',
+            description: service.name,
+            unit_price: Number(service.price),
+            cost_price: 0,
+          });
+        }
+      } else {
+        setReceiptItem({ ...receiptItem, service_id: '', item_kind: '', subtype: '', description: '', unit_price: '', cost_price: 0 });
+      }
+    }
+  };
+
+  const handleReceiptSubtypeChange = (subtype) => {
+    const kind = receiptItem.item_kind === 'new_registration' ? 'new_registration' : 'annual_returns';
+    const table = DEFAULT_SUBTYPE_PRICES[kind];
+    setReceiptItem({
+      ...receiptItem,
+      subtype,
+      item_kind: kind,
+      description: `${kind === 'annual_returns' ? 'Annual Returns' : 'CAC Registration'}: ${subtype}`,
+      unit_price: table[subtype] ?? receiptItem.unit_price,
+    });
+  };
+
+  const handleCreateIndependentReceipt = async (e) => {
+    e.preventDefault();
+    if (receiptClientMode === 'existing' && !receiptClientId) {
+      alert('Please select an existing client or switch to "New / External Business".');
+      return;
+    }
+    if (receiptClientMode === 'new' && !receiptNewBusiness.name.trim()) {
+      alert('Please enter the business / entity name.');
+      return;
+    }
+    if (!receiptItem.description.trim() || Number(receiptItem.unit_price) <= 0 || Number(receiptItem.quantity) <= 0) {
+      alert('Please enter a service description, positive quantity, and amount received.');
+      return;
+    }
+
+    setReceiptSaving(true);
+    try {
+      const res = await fetch('/api/receipts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'independent',
+          client_id: receiptClientMode === 'existing' ? receiptClientId : null,
+          ...(receiptClientMode === 'new' ? { new_client: receiptNewBusiness } : {}),
+          payment_date: receiptPaymentDate,
+          payment_method: receiptPaymentMethod,
+          notes: receiptNotes,
+          item: {
+            service_id: receiptItem.service_id || null,
+            subtype: receiptItem.subtype || null,
+            description: receiptItem.description.trim(),
+            quantity: Number(receiptItem.quantity),
+            unit_price: Number(receiptItem.unit_price),
+            cost_price: Number(receiptItem.cost_price || 0),
+          },
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || 'Unable to save receipt.');
+
+      setIsIndependentReceiptOpen(false);
+      await fetchData();
+      setSelectedReceipt(payload.receipt);
+      const addedToAR = receiptClientMode === 'new' && receiptNewBusiness.registration_type && receiptNewBusiness.registration_date;
+      if (addedToAR) {
+        alert(`Receipt ${payload.receipt.receipt_number} saved!\n"${receiptNewBusiness.name.trim()}" has been automatically added to your Annual Returns reminder tracker.`);
+      }
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setReceiptSaving(false);
+    }
+  };
+
+  const renderExternalBusinessFields = (business, setBusiness, idPrefix, onRegistrationTypeSync = null) => {
+    const handleField = (field, value) => {
+      const next = { ...business, [field]: value };
+      if (field === 'registration_type' || field === 'registration_date') {
+        next.annual_returns_due_date = calculateAnnualReturnsDueDate(
+          field === 'registration_type' ? value : next.registration_type,
+          field === 'registration_date' ? value : next.registration_date
+        );
+      }
+      setBusiness(next);
+      if (field === 'registration_type' && onRegistrationTypeSync) {
+        onRegistrationTypeSync(value);
+      }
+    };
+
+    return (
+      <div className="external-business-box">
+        <div className="external-business-note">
+          Fill in the external business details below. Once saved, it will automatically be added to your Clients &amp; <strong>Annual Returns</strong> reminder tracker.
+        </div>
+
+        <div className="form-row">
+          <div className="form-group">
+            <label htmlFor={`${idPrefix}-name`}>Business / Entity Name *</label>
+            <input
+              id={`${idPrefix}-name`}
+              type="text"
+              required
+              value={business.name}
+              onChange={(e) => handleField('name', e.target.value)}
+              placeholder="e.g. Sunrise Ventures Ltd"
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor={`${idPrefix}-director`}>Name of Director / Contact</label>
+            <input
+              id={`${idPrefix}-director`}
+              type="text"
+              value={business.director_name}
+              onChange={(e) => handleField('director_name', e.target.value)}
+              placeholder="e.g. Adewale Johnson"
+            />
+          </div>
+        </div>
+
+        <div className="form-row">
+          <div className="form-group">
+            <label htmlFor={`${idPrefix}-regtype`}>Registration Type</label>
+            <select
+              id={`${idPrefix}-regtype`}
+              value={business.registration_type}
+              onChange={(e) => handleField('registration_type', e.target.value)}
+            >
+              <option value="Business Name">Business Name</option>
+              <option value="Limited Company">Limited Company</option>
+              <option value="NGO">NGO</option>
+              <option value="">None / Other</option>
+            </select>
+          </div>
+          <div className="form-group">
+            <label htmlFor={`${idPrefix}-regnum`}>Business Registration No. (BN / RC / IT)</label>
+            <input
+              id={`${idPrefix}-regnum`}
+              type="text"
+              value={business.registration_number}
+              onChange={(e) => handleField('registration_number', e.target.value)}
+              placeholder="e.g. BN 3456789 or RC 1234567"
+            />
+          </div>
+        </div>
+
+        <div className="form-row">
+          <div className="form-group">
+            <label htmlFor={`${idPrefix}-regdate`}>Date of Incorporation / Registration</label>
+            <input
+              id={`${idPrefix}-regdate`}
+              type="date"
+              value={business.registration_date}
+              onChange={(e) => handleField('registration_date', e.target.value)}
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor={`${idPrefix}-ardue`}>Next Annual Returns Due Date</label>
+            <input
+              id={`${idPrefix}-ardue`}
+              type="date"
+              value={business.annual_returns_due_date}
+              onChange={(e) => handleField('annual_returns_due_date', e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="form-row">
+          <div className="form-group">
+            <label htmlFor={`${idPrefix}-email`}>Email Address</label>
+            <input
+              id={`${idPrefix}-email`}
+              type="email"
+              value={business.email}
+              onChange={(e) => handleField('email', e.target.value)}
+              placeholder="e.g. info@business.com"
+            />
+          </div>
+          <div className="form-group">
+            <label htmlFor={`${idPrefix}-phone`}>Phone Number</label>
+            <input
+              id={`${idPrefix}-phone`}
+              type="text"
+              value={business.phone}
+              onChange={(e) => handleField('phone', e.target.value)}
+              placeholder="e.g. 0803 123 4567"
+            />
+          </div>
+        </div>
+
+        <div className="form-group" style={{ marginBottom: 0 }}>
+          <label htmlFor={`${idPrefix}-address`}>Business Address</label>
+          <input
+            id={`${idPrefix}-address`}
+            type="text"
+            value={business.address}
+            onChange={(e) => handleField('address', e.target.value)}
+            placeholder="Street address, city, state"
+          />
+        </div>
+      </div>
+    );
   };
 
   const handleMarkInvoiceAsPaid = async (invoiceId) => {
@@ -1136,6 +1491,7 @@ export default function Home() {
       amount_paid: Number(invoice.amount_paid || 0),
       items: (invoice.items || []).map(item => ({
         service_id: item.service_id || '',
+        item_kind: detectInvoiceItemKind(item, services),
         subtype: item.subtype || '',
         cost_price: String(item.cost_price || 0),
         description: item.description || '',
@@ -1151,38 +1507,77 @@ export default function Home() {
     const updatedItems = [...editInvoice.items];
     const item = { ...updatedItems[index], [field]: value };
     if (field === 'service_id') {
-      const service = services.find(entry => entry.id === value);
-      if (service?.name === 'CAC Registration') {
+      if (value === '__preset:annual_returns') {
+        item.service_id = '';
+        item.item_kind = 'annual_returns';
+        item.subtype = 'Business Name';
+        item.description = 'Annual Returns: Business Name';
+        item.cost_price = '0';
+        item.unit_price = DEFAULT_SUBTYPE_PRICES.annual_returns['Business Name'];
+      } else if (value === '__preset:new_registration') {
+        const cacService = services.find(entry => entry.name === 'CAC Registration');
+        item.service_id = cacService ? cacService.id : '';
+        item.item_kind = 'new_registration';
         item.subtype = 'Business Name';
         item.description = 'CAC Registration: Business Name';
         item.cost_price = '0';
-        item.unit_price = 40000;
-      } else if (service) {
+        item.unit_price = DEFAULT_SUBTYPE_PRICES.new_registration['Business Name'];
+      } else if (value === '__preset:post_incorp') {
+        item.service_id = '';
+        item.item_kind = 'post_incorp';
         item.subtype = '';
-        item.description = service.name;
-        item.cost_price = '0';
-        item.unit_price = Number(service.price);
-      } else {
-        item.subtype = '';
-        item.description = '';
+        item.description = `Post-Incorporation: ${POST_INCORPORATION_PRESETS[0]}`;
         item.cost_price = '0';
         item.unit_price = '';
+      } else {
+        const service = services.find(entry => entry.id === value);
+        if (service) {
+          const detected = detectInvoiceItemKind({ service_id: service.id, description: service.name }, services);
+          item.item_kind = detected;
+          if (detected === 'new_registration') {
+            item.subtype = 'Business Name';
+            item.description = 'CAC Registration: Business Name';
+            item.cost_price = '0';
+            item.unit_price = DEFAULT_SUBTYPE_PRICES.new_registration['Business Name'];
+          } else if (detected === 'annual_returns') {
+            item.subtype = 'Business Name';
+            item.description = 'Annual Returns: Business Name';
+            item.cost_price = '0';
+            item.unit_price = DEFAULT_SUBTYPE_PRICES.annual_returns['Business Name'];
+          } else {
+            item.subtype = '';
+            item.description = service.name;
+            item.cost_price = '0';
+            item.unit_price = Number(service.price);
+          }
+        } else {
+          item.item_kind = '';
+          item.subtype = '';
+          item.description = '';
+          item.cost_price = '0';
+          item.unit_price = '';
+        }
       }
     }
-    item.amount = Number(item.quantity) * Number(item.unit_price);
+    item.amount = Number(item.quantity || 0) * Number(item.unit_price || 0);
     updatedItems[index] = item;
     setEditInvoice({ ...editInvoice, items: updatedItems });
   };
 
   const handleEditInvoiceSubtypeChange = (index, subtype) => {
-    const subtypePrices = { 'Business Name': 40000, NGO: 150000, 'Limited Company': 100000 };
     const updatedItems = [...editInvoice.items];
-    const item = { ...updatedItems[index], subtype };
-    if (subtypePrices[subtype]) {
-      item.unit_price = subtypePrices[subtype];
-      item.description = `CAC Registration: ${subtype}`;
+    const kind = updatedItems[index].item_kind || detectInvoiceItemKind(updatedItems[index], services);
+    const item = { ...updatedItems[index], subtype, item_kind: kind };
+    const priceTable = kind === 'annual_returns'
+      ? DEFAULT_SUBTYPE_PRICES.annual_returns
+      : DEFAULT_SUBTYPE_PRICES.new_registration;
+    if (priceTable[subtype] !== undefined) {
+      item.unit_price = priceTable[subtype];
+      item.description = kind === 'annual_returns'
+        ? `Annual Returns: ${subtype}`
+        : `CAC Registration: ${subtype}`;
     }
-    item.amount = Number(item.quantity) * Number(item.unit_price);
+    item.amount = Number(item.quantity || 0) * Number(item.unit_price || 0);
     updatedItems[index] = item;
     setEditInvoice({ ...editInvoice, items: updatedItems });
   };
@@ -1441,47 +1836,77 @@ export default function Home() {
     }
   };
 
-  // --- STATS COMPUTATIONS ---
-  const totalRevenue = transactions.filter(t => t.type === 'income').reduce((sum, t) => sum + Number(t.amount), 0);
-  const totalExpenses = transactions.filter(t => t.type === 'expense').reduce((sum, t) => sum + Number(t.amount), 0);
-  const netProfit = totalRevenue - totalExpenses;
-  const outstandingPayments = invoices.filter(inv => inv.status === 'unpaid').reduce((sum, inv) => sum + (Number(inv.total) - Number(inv.amount_paid || 0)), 0);
+  // --- YEAR-SCOPED STATS COMPUTATIONS ---
+  const availableDashboardYears = getAvailableDashboardYears({
+    transactions,
+    invoices,
+    receipts,
+    currentYear: currentCalendarYear,
+  });
+  const isArchivedDashboard = dashboardYear < currentCalendarYear;
 
-  // Accounts Summaries
-  const accountBalances = { Bank: 0, Cash: 0, 'Mobile Money': 0 };
-  transactions.forEach(t => {
-    const amt = Number(t.amount);
-    if (t.type === 'income') {
-      accountBalances[t.account] = (accountBalances[t.account] || 0) + amt;
-    } else {
-      accountBalances[t.account] = (accountBalances[t.account] || 0) - amt;
-    }
+  const yearFinancials = computeYearFinancials({
+    year: dashboardYear,
+    transactions,
+    invoices,
+  });
+  const yearServiceStats = computeReceiptServiceStats({
+    year: dashboardYear,
+    receipts,
+    invoices,
+    clients,
+    services,
   });
 
-  // Analytics Calculations
+  const archivedYearSummaries = availableDashboardYears
+    .filter(yr => yr < currentCalendarYear)
+    .map(yr => ({
+      ...computeYearFinancials({ year: yr, transactions, invoices }),
+      receiptsCount: computeReceiptServiceStats({ year: yr, receipts, invoices, clients, services }).totalReceiptsCount,
+    }));
+
+  const totalRevenue = yearFinancials.revenue;
+  const totalExpenses = yearFinancials.expenses;
+  const netProfit = yearFinancials.netProfit;
+  const profitMargin = yearFinancials.profitMargin;
+  const outstandingPayments = yearFinancials.outstandingPayments;
+  const accountBalances = yearFinancials.accountBalances;
+  const accountYearMovement = yearFinancials.accountYearMovement;
+
+  const handleSelectDashboardYear = (yr) => {
+    setDashboardYear(Number(yr));
+    setShowAllARRecords(false);
+    setShowAllNewRegRecords(false);
+    const bodyEl = document.querySelector('.content-body');
+    if (bodyEl) bodyEl.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Analytics Calculations (scoped to selected dashboardYear)
   const getAnalyticsInsights = () => {
     const list = [];
-    
-    // Revenue percentage change (April vs March 2026 example)
-    let marchRevenue = 0;
-    let aprilRevenue = 0;
-    transactions.forEach(t => {
-      if (t.type === 'income' && t.date.startsWith('2026-03')) marchRevenue += Number(t.amount);
-      if (t.type === 'income' && t.date.startsWith('2026-04')) aprilRevenue += Number(t.amount);
-    });
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-    if (marchRevenue > 0) {
-      const change = ((aprilRevenue - marchRevenue) / marchRevenue) * 100;
-      if (change > 0) {
-        list.push({ text: `Revenue increased by <strong>${change.toFixed(0)}%</strong> in April compared to March 2026.`, type: 'success' });
+    // Compare latest two months with income in the selected year
+    const activeMonths = yearFinancials.monthlyIncome
+      .map((amt, idx) => ({ idx, amt }))
+      .filter(m => m.amt > 0);
+
+    if (activeMonths.length >= 2) {
+      const prev = activeMonths[activeMonths.length - 2];
+      const curr = activeMonths[activeMonths.length - 1];
+      const change = ((curr.amt - prev.amt) / prev.amt) * 100;
+      if (change >= 0) {
+        list.push({ text: `Revenue increased by <strong>${change.toFixed(0)}%</strong> in ${monthNames[curr.idx]} compared to ${monthNames[prev.idx]} ${dashboardYear}.`, type: 'success' });
       } else {
-        list.push({ text: `Revenue decreased by <strong>${Math.abs(change).toFixed(0)}%</strong> in April.`, type: 'warning' });
+        list.push({ text: `Revenue decreased by <strong>${Math.abs(change).toFixed(0)}%</strong> in ${monthNames[curr.idx]} compared to ${monthNames[prev.idx]} ${dashboardYear}.`, type: 'warning' });
       }
+    } else if (!yearFinancials.hasData && yearServiceStats.totalReceiptsCount === 0) {
+      list.push({ text: `<strong>${dashboardYear} is ready!</strong> Create your first ${dashboardYear} invoice or receipt to track income, expenses, and filing counts live.`, type: 'info' });
     }
 
-    // Top Selling Service
+    // Top Selling Service in selected year
     const serviceRevenue = {};
-    transactions.forEach(t => {
+    yearFinancials.transactions.forEach(t => {
       if (t.type === 'income' && t.service_id) {
         const s = services.find(srv => srv.id === t.service_id);
         if (s) {
@@ -1500,20 +1925,13 @@ export default function Home() {
     });
 
     if (topService) {
-      list.push({ text: `<strong>${topService}</strong> generated the highest service revenue: <strong>${formatMoney(topServiceAmt)}</strong>.`, type: 'success' });
+      list.push({ text: `<strong>${topService}</strong> generated the highest ${dashboardYear} service revenue: <strong>${formatMoney(topServiceAmt)}</strong>.`, type: 'success' });
     }
 
-    // Top Expense Category
-    const expenseCats = {};
-    transactions.forEach(t => {
-      if (t.type === 'expense') {
-        expenseCats[t.category] = (expenseCats[t.category] || 0) + Number(t.amount);
-      }
-    });
-
+    // Top Expense Category in selected year
     let topExpenseCat = '';
     let topExpenseAmt = 0;
-    Object.entries(expenseCats).forEach(([cat, amt]) => {
+    Object.entries(yearFinancials.expenseCategories).forEach(([cat, amt]) => {
       if (amt > topExpenseAmt) {
         topExpenseCat = cat;
         topExpenseAmt = amt;
@@ -1521,15 +1939,22 @@ export default function Home() {
     });
 
     if (topExpenseCat) {
-      list.push({ text: `<strong>${topExpenseCat}</strong> was your highest expense category: <strong>${formatMoney(topExpenseAmt)}</strong>.`, type: 'danger' });
+      list.push({ text: `<strong>${topExpenseCat}</strong> was your highest ${dashboardYear} expense category: <strong>${formatMoney(topExpenseAmt)}</strong>.`, type: 'danger' });
     }
 
-    // Outstanding Invoices count
-    const unpaidCount = invoices.filter(inv => inv.status === 'unpaid').length;
-    if (unpaidCount > 0) {
-      list.push({ text: `You have <strong>${unpaidCount} unpaid invoices</strong> outstanding, totaling <strong>${formatMoney(outstandingPayments)}</strong>.`, type: 'warning' });
-    } else {
-      list.push({ text: `All invoices have been settled. No outstanding invoices!`, type: 'success' });
+    // Filing & receipt count summary
+    if (yearServiceStats.totalReceiptsCount > 0) {
+      list.push({
+        text: `<strong>${yearServiceStats.totalReceiptsCount} receipt(s)</strong> logged in ${dashboardYear}: <strong>${yearServiceStats.annualReturns.total}</strong> annual returns, <strong>${yearServiceStats.newRegistrations.total}</strong> new registrations, <strong>${yearServiceStats.otherServices.total}</strong> other services.`,
+        type: 'success',
+      });
+    }
+
+    // Outstanding Invoices count in selected year
+    if (yearFinancials.unpaidInvoicesCount > 0) {
+      list.push({ text: `You have <strong>${yearFinancials.unpaidInvoicesCount} unpaid ${dashboardYear} invoice(s)</strong> outstanding, totaling <strong>${formatMoney(outstandingPayments)}</strong>.`, type: 'warning' });
+    } else if (yearFinancials.totalInvoicesCount > 0) {
+      list.push({ text: `All ${dashboardYear} invoices have been settled. No outstanding invoices!`, type: 'success' });
     }
 
     // Client counts
@@ -1926,48 +2351,318 @@ export default function Home() {
               {/* TAB 1: OVERVIEW DASHBOARD */}
               {activeTab === 'dashboard' && (
                 <div className="dashboard-grid">
+                  {/* YEAR SWITCHER & ARCHIVE BAR */}
+                  <div className="dashboard-year-bar">
+                    <div className="dashboard-year-heading">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <h2 style={{ fontSize: '1.35rem', fontWeight: '700', margin: 0 }}>
+                          {dashboardYear} Sales Dashboard
+                        </h2>
+                        <span className={`year-status-pill ${isArchivedDashboard ? 'archived' : 'live'}`}>
+                          {isArchivedDashboard ? 'Archived' : 'Active'}
+                        </span>
+                      </div>
+                      <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                        {isArchivedDashboard
+                          ? `Viewing archived ${dashboardYear} financial records, trends, and receipt counts.`
+                          : `Live ${dashboardYear} income, expenses, and receipt-backed filing & registration counts.`}
+                      </p>
+                    </div>
+
+                    <div className="dashboard-year-actions">
+                      <div className="year-switcher-group" role="tablist" aria-label="Dashboard year selector">
+                        {availableDashboardYears.map(yr => {
+                          const isCurrent = yr === currentCalendarYear;
+                          const isSelected = yr === dashboardYear;
+                          return (
+                            <button
+                              key={yr}
+                              type="button"
+                              role="tab"
+                              aria-selected={isSelected}
+                              className={`year-switch-btn ${isSelected ? 'active' : ''} ${!isCurrent ? 'is-archive' : ''}`}
+                              onClick={() => handleSelectDashboardYear(yr)}
+                            >
+                              {yr}{isCurrent ? ' Live' : ' Archive'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleOpenIndependentReceipt}
+                      >
+                        <IconPlus /> New Receipt
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          setInvoiceIssueDate(`${currentCalendarYear}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`);
+                          changeActiveTab('invoices');
+                        }}
+                      >
+                        <IconPlus /> New {currentCalendarYear} Invoice
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* ARCHIVED BANNER WHEN VIEWING OLDER YEAR */}
+                  {isArchivedDashboard && (
+                    <div className="archive-banner">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <IconAlert />
+                        <span>
+                          You are viewing the <strong>archived {dashboardYear} dashboard</strong>. All figures, charts, and counts below are locked to {dashboardYear}.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleSelectDashboardYear(currentCalendarYear)}
+                      >
+                        Back to {currentCalendarYear} Live
+                      </button>
+                    </div>
+                  )}
+
+                  {/* TOP KPI STATS */}
                   <div className="stats-row">
                     <div className="stat-card revenue">
                       <div className="stat-header">
-                        <span className="stat-title">Total Revenue</span>
+                        <span className="stat-title">{dashboardYear} Revenue</span>
                         <div className="stat-icon"><IconTransactions /></div>
                       </div>
                       <span className="stat-value">{formatMoney(totalRevenue)}</span>
-                      <span className="stat-meta positive">Seeded <span>2026 Earnings</span></span>
+                      <span className="stat-meta positive">
+                        {isArchivedDashboard ? <span>Archived {dashboardYear} Earnings</span> : <span>Live {dashboardYear} Earnings</span>}
+                      </span>
                     </div>
 
                     <div className="stat-card expenses">
                       <div className="stat-header">
-                        <span className="stat-title">Total Expenses</span>
+                        <span className="stat-title">{dashboardYear} Expenses</span>
                         <div className="stat-icon" style={{color: '#EF4444'}}><IconTrash /></div>
                       </div>
                       <span className="stat-value">{formatMoney(totalExpenses)}</span>
-                      <span className="stat-meta">Fuel, Logistics, Marketing</span>
+                      <span className="stat-meta">Fuel, Logistics, Marketing & Direct Costs</span>
                     </div>
 
                     <div className="stat-card profit">
                       <div className="stat-header">
-                        <span className="stat-title">Net Profit</span>
+                        <span className="stat-title">{dashboardYear} Net Profit</span>
                         <div className="stat-icon" style={{color: '#3B82F6'}}><IconReports /></div>
                       </div>
                       <span className="stat-value">{formatMoney(netProfit)}</span>
-                      <span className="stat-meta positive">Margin: <span>{((netProfit / totalRevenue) * 100).toFixed(0)}%</span></span>
+                      <span className={`stat-meta ${netProfit >= 0 ? 'positive' : 'negative'}`}>
+                        Margin: <span>{profitMargin.toFixed(0)}%</span>
+                      </span>
                     </div>
 
                     <div className="stat-card outstanding">
                       <div className="stat-header">
-                        <span className="stat-title">Outstanding Payments</span>
+                        <span className="stat-title">Outstanding ({dashboardYear})</span>
                         <div className="stat-icon" style={{color: '#F59E0B'}}><IconInvoices /></div>
                       </div>
                       <span className="stat-value">{formatMoney(outstandingPayments)}</span>
-                      <span className="stat-meta">Pending client settlements</span>
+                      <span className="stat-meta">
+                        {yearFinancials.unpaidInvoicesCount} unpaid invoice(s) in {dashboardYear}
+                      </span>
                     </div>
                   </div>
 
+                  {/* SERVICE & FILING ACTIVITY TRACKER (FROM RECEIPTS) */}
+                  <div className="service-tracker-section">
+                    <div className="service-tracker-header">
+                      <div>
+                        <h3 style={{ fontSize: '1.1rem', fontWeight: '700', margin: 0 }}>
+                          {dashboardYear} Service & Filing Counts (From Receipts)
+                        </h3>
+                        <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                          Automatically counts Annual Returns, New Registrations, and Post-Incorporation / Other Services whenever a {dashboardYear} receipt is recorded.
+                        </p>
+                      </div>
+                      <span className="tracker-summary-badge">
+                        {yearServiceStats.totalReceiptsCount} Receipt{yearServiceStats.totalReceiptsCount === 1 ? '' : 's'} &bull; {formatMoney(yearServiceStats.totalReceiptsAmount)}
+                      </span>
+                    </div>
+
+                    <div className="service-tracker-grid">
+                      {/* CARD 1: ANNUAL RETURNS */}
+                      <div className="tracker-card ar-card">
+                        <div className="tracker-card-head">
+                          <div>
+                            <span className="tracker-card-title">Annual Returns</span>
+                            <span className="tracker-card-sub">Business Name, Limited & NGO</span>
+                          </div>
+                          <span className="tracker-total-pill">{yearServiceStats.annualReturns.total}</span>
+                        </div>
+
+                        <div className="tracker-entity-grid">
+                          <div className="tracker-entity-box">
+                            <span className="entity-label">Business Name</span>
+                            <strong className="entity-count">{yearServiceStats.annualReturns.businessName}</strong>
+                          </div>
+                          <div className="tracker-entity-box">
+                            <span className="entity-label">Limited Company</span>
+                            <strong className="entity-count">{yearServiceStats.annualReturns.limitedCompany}</strong>
+                          </div>
+                          <div className="tracker-entity-box">
+                            <span className="entity-label">NGO</span>
+                            <strong className="entity-count">{yearServiceStats.annualReturns.ngo}</strong>
+                          </div>
+                        </div>
+                        {yearServiceStats.annualReturns.unspecified > 0 && (
+                          <div style={{ fontSize: '0.78rem', color: 'var(--accent-yellow)', marginTop: '6px' }}>
+                            +{yearServiceStats.annualReturns.unspecified} unspecified entity type
+                          </div>
+                        )}
+
+                        <div className="tracker-records-wrap">
+                          <div className="tracker-records-header">
+                            <span>Client / Business Name &amp; Date</span>
+                            {yearServiceStats.annualReturns.records.length > 4 && (
+                              <button
+                                type="button"
+                                className="tracker-toggle-btn"
+                                onClick={() => setShowAllARRecords(prev => !prev)}
+                              >
+                                {showAllARRecords ? 'Show less' : `View all (${yearServiceStats.annualReturns.records.length})`}
+                              </button>
+                            )}
+                          </div>
+                          {yearServiceStats.annualReturns.records.length === 0 ? (
+                            <p className="tracker-empty">No {dashboardYear} annual return receipts yet.</p>
+                          ) : (
+                            <ul className="tracker-records-list">
+                              {(showAllARRecords
+                                ? yearServiceStats.annualReturns.records
+                                : yearServiceStats.annualReturns.records.slice(0, 4)
+                              ).map(rec => (
+                                <li key={rec.id} className="tracker-record-row">
+                                  <div className="tracker-record-main">
+                                    <strong>{rec.clientName}</strong>
+                                    <span className="tracker-entity-tag">{rec.entityType}{rec.quantity > 1 ? ` ×${rec.quantity}` : ''}</span>
+                                  </div>
+                                  <span className="tracker-record-date">{rec.date}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* CARD 2: NEW REGISTRATIONS */}
+                      <div className="tracker-card reg-card">
+                        <div className="tracker-card-head">
+                          <div>
+                            <span className="tracker-card-title">New Registrations</span>
+                            <span className="tracker-card-sub">Business Name, Limited & NGO</span>
+                          </div>
+                          <span className="tracker-total-pill">{yearServiceStats.newRegistrations.total}</span>
+                        </div>
+
+                        <div className="tracker-entity-grid">
+                          <div className="tracker-entity-box">
+                            <span className="entity-label">Business Name</span>
+                            <strong className="entity-count">{yearServiceStats.newRegistrations.businessName}</strong>
+                          </div>
+                          <div className="tracker-entity-box">
+                            <span className="entity-label">Limited Company</span>
+                            <strong className="entity-count">{yearServiceStats.newRegistrations.limitedCompany}</strong>
+                          </div>
+                          <div className="tracker-entity-box">
+                            <span className="entity-label">NGO</span>
+                            <strong className="entity-count">{yearServiceStats.newRegistrations.ngo}</strong>
+                          </div>
+                        </div>
+                        {yearServiceStats.newRegistrations.unspecified > 0 && (
+                          <div style={{ fontSize: '0.78rem', color: 'var(--accent-yellow)', marginTop: '6px' }}>
+                            +{yearServiceStats.newRegistrations.unspecified} unspecified entity type
+                          </div>
+                        )}
+
+                        <div className="tracker-records-wrap">
+                          <div className="tracker-records-header">
+                            <span>Client / Business Name &amp; Date</span>
+                            {yearServiceStats.newRegistrations.records.length > 4 && (
+                              <button
+                                type="button"
+                                className="tracker-toggle-btn"
+                                onClick={() => setShowAllNewRegRecords(prev => !prev)}
+                              >
+                                {showAllNewRegRecords ? 'Show less' : `View all (${yearServiceStats.newRegistrations.records.length})`}
+                              </button>
+                            )}
+                          </div>
+                          {yearServiceStats.newRegistrations.records.length === 0 ? (
+                            <p className="tracker-empty">No {dashboardYear} new registration receipts yet.</p>
+                          ) : (
+                            <ul className="tracker-records-list">
+                              {(showAllNewRegRecords
+                                ? yearServiceStats.newRegistrations.records
+                                : yearServiceStats.newRegistrations.records.slice(0, 4)
+                              ).map(rec => (
+                                <li key={rec.id} className="tracker-record-row">
+                                  <div className="tracker-record-main">
+                                    <strong>{rec.clientName}</strong>
+                                    <span className="tracker-entity-tag reg">{rec.entityType}{rec.quantity > 1 ? ` ×${rec.quantity}` : ''}</span>
+                                  </div>
+                                  <span className="tracker-record-date">{rec.date}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* CARD 3: OTHER SERVICES & POST-INCORPORATION */}
+                      <div className="tracker-card other-card">
+                        <div className="tracker-card-head">
+                          <div>
+                            <span className="tracker-card-title">Other &amp; Post-Incorp</span>
+                            <span className="tracker-card-sub">
+                              {yearServiceStats.otherServices.postIncorporationTotal} Post-Incorp &bull; {yearServiceStats.otherServices.otherTotal} Other
+                            </span>
+                          </div>
+                          <span className="tracker-total-pill">{yearServiceStats.otherServices.total}</span>
+                        </div>
+
+                        <div className="tracker-records-wrap" style={{ marginTop: '4px', paddingTop: '0', borderTop: 'none' }}>
+                          <div className="tracker-records-header">
+                            <span>Service Breakdown</span>
+                            <span>Count</span>
+                          </div>
+                          {yearServiceStats.otherServices.breakdown.length === 0 ? (
+                            <p className="tracker-empty">
+                              Change of Directors, Name/Address changes, Status Reports, and other services from {dashboardYear} receipts will count here automatically.
+                            </p>
+                          ) : (
+                            <ul className="tracker-breakdown-list">
+                              {yearServiceStats.otherServices.breakdown.map(item => (
+                                <li key={item.label} className="tracker-breakdown-row">
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+                                    <span className="tracker-breakdown-name">{item.label}</span>
+                                    <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                                      {item.isPostIncorporation ? 'Post-Incorporation' : 'Other Service'}
+                                    </span>
+                                  </div>
+                                  <span className="tracker-breakdown-count">{item.count}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* CHARTS & INSIGHTS */}
                   <div className="analytics-row">
                     <div className="chart-card">
                       <div className="card-header">
-                        <span className="card-title">Monthly Income & Expense Trend (2026)</span>
+                        <span className="card-title">Monthly Income & Expense Trend ({dashboardYear})</span>
                       </div>
                       <div className="chart-container">
                         <canvas id="incomeTrendChart" />
@@ -1976,7 +2671,7 @@ export default function Home() {
 
                     <div className="list-card">
                       <div className="card-header">
-                        <span className="card-title">Smart Business Analytics</span>
+                        <span className="card-title">Smart Business Analytics ({dashboardYear})</span>
                       </div>
                       <div className="insights-list">
                         {getAnalyticsInsights().map((insight, idx) => (
@@ -1994,27 +2689,87 @@ export default function Home() {
                   <div className="analytics-row">
                     <div className="chart-card">
                       <div className="card-header">
-                        <span className="card-title">Expense Breakdown by Category</span>
+                        <span className="card-title">Expense Breakdown by Category ({dashboardYear})</span>
                       </div>
-                      <div className="chart-container">
-                        <canvas id="expenseBreakdownChart" />
-                      </div>
+                      {Object.keys(yearFinancials.expenseCategories).length === 0 ? (
+                        <div className="chart-empty-state">
+                          No expenses recorded in {dashboardYear} yet.
+                        </div>
+                      ) : (
+                        <div className="chart-container">
+                          <canvas id="expenseBreakdownChart" />
+                        </div>
+                      )}
                     </div>
 
                     <div className="list-card">
                       <div className="card-header">
-                        <span className="card-title">Account Balances</span>
+                        <span className="card-title">Account Balances (As of End of {dashboardYear})</span>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginTop: '10px' }}>
-                        {Object.entries(accountBalances).map(([name, bal]) => (
-                          <div key={name} style={{ display: 'flex', justifyContent: 'space-between', padding: '14px', backgroundColor: 'var(--input-bg)', borderRadius: '8px', borderLeft: '3px solid var(--primary-color)' }}>
-                            <span style={{ fontWeight: '500' }}>{name} Account</span>
-                            <strong style={{ color: bal >= 0 ? 'var(--primary-color)' : 'var(--accent-red)' }}>{formatMoney(bal)}</strong>
-                          </div>
-                        ))}
+                        {Object.entries(accountBalances).map(([name, bal]) => {
+                          const yearMove = accountYearMovement[name] || 0;
+                          return (
+                            <div key={name} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px', backgroundColor: 'var(--input-bg)', borderRadius: '8px', borderLeft: '3px solid var(--primary-color)' }}>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                <span style={{ fontWeight: '500' }}>{name} Account</span>
+                                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                  {dashboardYear} net: {yearMove >= 0 ? '+' : ''}{formatMoney(yearMove)}
+                                </span>
+                              </div>
+                              <strong style={{ color: bal >= 0 ? 'var(--primary-color)' : 'var(--accent-red)' }}>{formatMoney(bal)}</strong>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
+
+                  {/* ARCHIVED YEARS SUMMARY SECTION */}
+                  {!isArchivedDashboard && archivedYearSummaries.length > 0 && (
+                    <div className="archived-years-section">
+                      <div className="card-header" style={{ marginBottom: '14px' }}>
+                        <span className="card-title">Archived Sales Dashboards</span>
+                        <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Click any archived year to view full details</span>
+                      </div>
+                      <div className="archived-years-grid">
+                        {archivedYearSummaries.map(summary => (
+                          <button
+                            key={summary.year}
+                            type="button"
+                            className="archived-year-card"
+                            onClick={() => handleSelectDashboardYear(summary.year)}
+                          >
+                            <div className="archived-year-card-top">
+                              <div>
+                                <strong style={{ fontSize: '1.1rem' }}>{summary.year} Sales Archive</strong>
+                                <span className="year-status-pill archived" style={{ marginLeft: '8px' }}>Archived</span>
+                              </div>
+                              <span className="archived-year-cta">View {summary.year} &rarr;</span>
+                            </div>
+                            <div className="archived-year-metrics">
+                              <div>
+                                <span className="archived-metric-label">Total Sales</span>
+                                <strong className="archived-metric-value revenue">{formatMoney(summary.revenue)}</strong>
+                              </div>
+                              <div>
+                                <span className="archived-metric-label">Expenses</span>
+                                <strong className="archived-metric-value expense">{formatMoney(summary.expenses)}</strong>
+                              </div>
+                              <div>
+                                <span className="archived-metric-label">Net Profit</span>
+                                <strong className="archived-metric-value profit">{formatMoney(summary.netProfit)}</strong>
+                              </div>
+                              <div>
+                                <span className="archived-metric-label">Receipts / Invoices</span>
+                                <strong className="archived-metric-value">{summary.receiptsCount} / {summary.totalInvoicesCount}</strong>
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2076,7 +2831,15 @@ export default function Home() {
                                 style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: 'var(--primary-color)' }}
                               />
                             </td>
-                            <td><strong>{c.name}</strong></td>
+                            <td>
+                              <strong>{c.name}</strong>
+                              {c.director_name && (
+                                <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>Dir: {c.director_name}</div>
+                              )}
+                              {c.registration_number && (
+                                <div style={{ fontSize: '0.72rem', fontFamily: 'monospace', color: 'var(--primary-color)' }}>{c.registration_number}</div>
+                              )}
+                            </td>
                             <td>
                               <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{c.email}</div>
                               <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{c.phone}</div>
@@ -2321,12 +3084,21 @@ export default function Home() {
                             </div>
                             
                             <div className="print-details-grid">
-                              <div>
-                                <h3 style={{fontSize: '0.9rem', color: '#64748B', marginBottom: '8px'}}>BILLED TO:</h3>
-                                <strong>{clients.find(c => c.id === selectedInvoice.client_id)?.name || 'Valued Client'}</strong>
-                                <p style={{fontSize: '0.85rem'}}>{clients.find(c => c.id === selectedInvoice.client_id)?.address}</p>
-                                <p style={{fontSize: '0.85rem'}}>{clients.find(c => c.id === selectedInvoice.client_id)?.email}</p>
-                              </div>
+                              {(() => {
+                                const invClient = clients.find(c => c.id === selectedInvoice.client_id);
+                                return (
+                                  <div>
+                                    <h3 style={{fontSize: '0.9rem', color: '#64748B', marginBottom: '8px'}}>BILLED TO:</h3>
+                                    <strong>{invClient?.name || 'Valued Client'}</strong>
+                                    {invClient?.director_name && <p style={{fontSize: '0.83rem', color: '#334155'}}>Attn / Director: {invClient.director_name}</p>}
+                                    {invClient?.registration_number && <p style={{fontSize: '0.83rem', color: '#059669', fontWeight: '600'}}>Reg No: {invClient.registration_number}</p>}
+                                    {invClient?.registration_date && <p style={{fontSize: '0.8rem', color: '#64748B'}}>Incorporated: {invClient.registration_date}</p>}
+                                    {invClient?.address && <p style={{fontSize: '0.85rem'}}>{invClient.address}</p>}
+                                    {invClient?.email && <p style={{fontSize: '0.85rem'}}>{invClient.email}</p>}
+                                    {invClient?.phone && <p style={{fontSize: '0.85rem'}}>{invClient.phone}</p>}
+                                  </div>
+                                );
+                              })()}
                               <div>
                                 <table className="print-meta-table">
                                   <tbody>
@@ -2466,11 +3238,21 @@ export default function Home() {
                             </div>
                             
                             <div className="print-details-grid">
-                              <div>
-                                <h3 style={{fontSize: '0.9rem', color: '#64748B', marginBottom: '8px'}}>RECEIVED FROM:</h3>
-                                <strong>{clients.find(c => c.id === selectedReceipt.invoice?.client_id)?.name || 'Valued Client'}</strong>
-                                <p style={{fontSize: '0.85rem'}}>{clients.find(c => c.id === selectedReceipt.invoice?.client_id)?.address}</p>
-                              </div>
+                              {(() => {
+                                const rctClient = clients.find(c => c.id === selectedReceipt.invoice?.client_id);
+                                return (
+                                  <div>
+                                    <h3 style={{fontSize: '0.9rem', color: '#64748B', marginBottom: '8px'}}>RECEIVED FROM:</h3>
+                                    <strong>{rctClient?.name || 'Valued Client'}</strong>
+                                    {rctClient?.director_name && <p style={{fontSize: '0.83rem', color: '#334155'}}>Director / Contact: {rctClient.director_name}</p>}
+                                    {rctClient?.registration_number && <p style={{fontSize: '0.83rem', color: '#059669', fontWeight: '600'}}>Reg No: {rctClient.registration_number}</p>}
+                                    {rctClient?.registration_date && <p style={{fontSize: '0.8rem', color: '#64748B'}}>Date of Incorporation: {rctClient.registration_date}</p>}
+                                    {rctClient?.address && <p style={{fontSize: '0.85rem'}}>{rctClient.address}</p>}
+                                    {rctClient?.email && <p style={{fontSize: '0.85rem'}}>{rctClient.email}</p>}
+                                    {rctClient?.phone && <p style={{fontSize: '0.85rem'}}>{rctClient.phone}</p>}
+                                  </div>
+                                );
+                              })()}
                               <div>
                                 <table className="print-meta-table">
                                   <tbody>
@@ -2548,24 +3330,56 @@ export default function Home() {
 
                   {/* Dual Workspace: Invoice Form Builder & Live A4 Preview */}
                   <div className="table-card" style={{ padding: '24px' }}>
-                    <h3 style={{ marginBottom: '20px' }}>Create New Invoice</h3>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
+                      <h3 style={{ margin: 0 }}>Create New Invoice</h3>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={handleOpenIndependentReceipt}>
+                        <IconPlus /> Create Independent Receipt
+                      </button>
+                    </div>
                     <div className="invoice-workspace">
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                        <div className="form-row">
-                          <div className="form-group">
-                            <label>Client</label>
-                            <select value={invoiceClient} onChange={(e) => setInvoiceClient(e.target.value)}>
-                              <option value="">-- Select Client --</option>
-                              {clients.map(c => (
-                                <option key={c.id} value={c.id}>{c.name}</option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="form-group">
-                            <label>Invoice Number</label>
-                            <input type="text" value={getNextInvoiceNumber()} disabled />
-                          </div>
+                        <div className="client-mode-toggle">
+                          <button
+                            type="button"
+                            className={`client-mode-btn ${invoiceClientMode === 'existing' ? 'active' : ''}`}
+                            onClick={() => setInvoiceClientMode('existing')}
+                          >
+                            Existing Registered Client
+                          </button>
+                          <button
+                            type="button"
+                            className={`client-mode-btn ${invoiceClientMode === 'new' ? 'active' : ''}`}
+                            onClick={() => setInvoiceClientMode('new')}
+                          >
+                            New / External Business
+                          </button>
                         </div>
+
+                        {invoiceClientMode === 'existing' ? (
+                          <div className="form-row">
+                            <div className="form-group">
+                              <label>Client</label>
+                              <select value={invoiceClient} onChange={(e) => setInvoiceClient(e.target.value)}>
+                                <option value="">-- Select Client --</option>
+                                {clients.map(c => (
+                                  <option key={c.id} value={c.id}>{c.name}{c.registration_number ? ` (${c.registration_number})` : ''}</option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="form-group">
+                              <label>Invoice Number</label>
+                              <input type="text" value={getNextInvoiceNumber()} disabled />
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            {renderExternalBusinessFields(invoiceNewBusiness, setInvoiceNewBusiness, 'inv-new-biz')}
+                            <div className="form-group" style={{ marginBottom: 0 }}>
+                              <label>Invoice Number</label>
+                              <input type="text" value={getNextInvoiceNumber()} disabled />
+                            </div>
+                          </>
+                        )}
 
                         <div className="form-row">
                           <div className="form-group">
@@ -2581,16 +3395,42 @@ export default function Home() {
                         {/* Invoice Items Builder */}
                         <div style={{ margin: '12px 0' }}>
                           <label style={{ display: 'block', marginBottom: '8px', fontWeight: '600' }}>Invoice Line Items</label>
-                          {invoiceItems.map((item, idx) => (
+                          {invoiceItems.map((item, idx) => {
+                            const itemKind = item.item_kind || detectInvoiceItemKind(item, services);
+                            const selectValue = item.service_id
+                              ? item.service_id
+                              : item.item_kind === 'annual_returns'
+                                ? '__preset:annual_returns'
+                                : item.item_kind === 'new_registration'
+                                  ? '__preset:new_registration'
+                                  : item.item_kind === 'post_incorp'
+                                    ? '__preset:post_incorp'
+                                    : '';
+                            const showEntitySubtype = itemKind === 'new_registration' || itemKind === 'annual_returns';
+                            const showPostIncorpPreset = item.item_kind === 'post_incorp';
+                            const priceTable = itemKind === 'annual_returns'
+                              ? DEFAULT_SUBTYPE_PRICES.annual_returns
+                              : DEFAULT_SUBTYPE_PRICES.new_registration;
+
+                            return (
                             <div key={idx} style={{ marginBottom: '16px' }}>
                               <div className="item-row-grid" style={{ marginBottom: '8px' }}>
                                 <div className="form-group">
                                   <label style={{ fontSize: '0.75rem' }}>Select Service</label>
-                                  <select value={item.service_id} onChange={(e) => handleInvoiceItemChange(idx, 'service_id', e.target.value)}>
+                                  <select value={selectValue} onChange={(e) => handleInvoiceItemChange(idx, 'service_id', e.target.value)}>
                                     <option value="">-- Choose --</option>
-                                    {services.map(s => (
-                                      <option key={s.id} value={s.id}>{s.name}</option>
-                                    ))}
+                                    <optgroup label="CAC Filings &amp; Post-Incorporation">
+                                      <option value="__preset:annual_returns">Annual Returns (BN / Ltd / NGO)</option>
+                                      {!services.some(s => s.name === 'CAC Registration') && (
+                                        <option value="__preset:new_registration">New Registration (BN / Ltd / NGO)</option>
+                                      )}
+                                      <option value="__preset:post_incorp">Post-Incorporation Service</option>
+                                    </optgroup>
+                                    <optgroup label="Saved Services">
+                                      {services.map(s => (
+                                        <option key={s.id} value={s.id}>{s.name}</option>
+                                      ))}
+                                    </optgroup>
                                   </select>
                                 </div>
                                 <div className="form-group">
@@ -2609,15 +3449,17 @@ export default function Home() {
                                   ×
                                 </button>
                               </div>
-                              {item.service_id && services.find(s => s.id === item.service_id)?.name === 'CAC Registration' && (
-                                <div className="cac-item-details" style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: '12px', padding: '12px', backgroundColor: 'var(--panel-bg)', borderRadius: '6px', borderLeft: '3px solid var(--primary-color)', marginLeft: '12px', marginRight: '40px' }}>
+                              {showEntitySubtype && (
+                                <div className="cac-item-details" style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: '12px', padding: '12px', backgroundColor: 'var(--panel-bg)', borderRadius: '6px', borderLeft: `3px solid ${itemKind === 'annual_returns' ? '#10B981' : '#3B82F6'}`, marginLeft: '12px', marginRight: '40px' }}>
                                   <div className="form-group" style={{ marginBottom: 0 }}>
-                                    <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>CAC Subtype</label>
-                                    <select value={item.subtype || ''} onChange={(e) => handleInvoiceItemSubtypeChange(idx, e.target.value)}>
-                                      <option value="">-- Choose Subtype --</option>
-                                      <option value="Business Name">Business Name (₦40,000)</option>
-                                      <option value="NGO">NGO (₦150,000)</option>
-                                      <option value="Limited Company">Limited Company (₦100,000)</option>
+                                    <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                                      {itemKind === 'annual_returns' ? 'Annual Returns Entity Type' : 'Registration Entity Type'}
+                                    </label>
+                                    <select value={item.subtype || ''} onChange={(e) => handleInvoiceItemSubtypeChange(idx, e.target.value, itemKind)}>
+                                      <option value="">-- Choose Type --</option>
+                                      <option value="Business Name">Business Name ({formatMoney(priceTable['Business Name'])})</option>
+                                      <option value="Limited Company">Limited Company ({formatMoney(priceTable['Limited Company'])})</option>
+                                      <option value="NGO">NGO ({formatMoney(priceTable['NGO'])})</option>
                                     </select>
                                   </div>
                                   <div className="form-group" style={{ marginBottom: 0 }}>
@@ -2630,8 +3472,29 @@ export default function Home() {
                                   </div>
                                 </div>
                               )}
+                              {showPostIncorpPreset && (
+                                <div className="cac-item-details" style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '12px', padding: '12px', backgroundColor: 'var(--panel-bg)', borderRadius: '6px', borderLeft: '3px solid #8B5CF6', marginLeft: '12px', marginRight: '40px' }}>
+                                  <div className="form-group" style={{ marginBottom: 0 }}>
+                                    <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Post-Incorporation Type</label>
+                                    <select
+                                      value={POST_INCORPORATION_PRESETS.find(p => item.description === `Post-Incorporation: ${p}`) || ''}
+                                      onChange={(e) => handleInvoiceItemChange(idx, 'description', e.target.value ? `Post-Incorporation: ${e.target.value}` : '')}
+                                    >
+                                      <option value="">-- Choose Preset (or edit description) --</option>
+                                      {POST_INCORPORATION_PRESETS.map(preset => (
+                                        <option key={preset} value={preset}>{preset}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="form-group" style={{ marginBottom: 0 }}>
+                                    <label style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Cost Price (₦)</label>
+                                    <input type="number" min="0" value={item.cost_price === '' ? '' : item.cost_price} onChange={(e) => handleInvoiceItemChange(idx, 'cost_price', e.target.value === '' ? '' : Number(e.target.value))} />
+                                  </div>
+                                </div>
+                              )}
                             </div>
-                          ))}
+                          );
+                          })}
                           <button className="btn btn-secondary btn-sm" onClick={addInvoiceItemRow} style={{ marginTop: '8px' }}>
                             <IconPlus /> Add Row
                           </button>
@@ -2693,12 +3556,23 @@ export default function Home() {
                           </div>
 
                           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '24px', fontSize: '0.85rem' }}>
-                            <div>
-                              <span style={{color: '#64748B', fontWeight: '600'}}>BILLED TO:</span>
-                              <div style={{fontWeight: '700', marginTop: '4px'}}>{clients.find(c => c.id === invoiceClient)?.name || 'Client Name'}</div>
-                              <div>{clients.find(c => c.id === invoiceClient)?.email}</div>
-                              <div>{clients.find(c => c.id === invoiceClient)?.address}</div>
-                            </div>
+                            {(() => {
+                              const previewClient = invoiceClientMode === 'new'
+                                ? invoiceNewBusiness
+                                : clients.find(c => c.id === invoiceClient);
+                              return (
+                                <div>
+                                  <span style={{color: '#64748B', fontWeight: '600'}}>BILLED TO:</span>
+                                  <div style={{fontWeight: '700', marginTop: '4px'}}>{previewClient?.name || 'Client / Business Name'}</div>
+                                  {previewClient?.director_name && <div>Attn: {previewClient.director_name}</div>}
+                                  {previewClient?.registration_number && <div style={{color: '#059669', fontWeight: '600'}}>Reg No: {previewClient.registration_number}</div>}
+                                  {previewClient?.registration_date && <div>Inc. Date: {previewClient.registration_date}</div>}
+                                  <div>{previewClient?.email}</div>
+                                  <div>{previewClient?.phone}</div>
+                                  <div>{previewClient?.address}</div>
+                                </div>
+                              );
+                            })()}
                             <div>
                               <table className="print-meta-table">
                                 <tbody>
@@ -2900,8 +3774,11 @@ export default function Home() {
                   </div>
 
                   <div className="table-card">
-                    <div className="table-controls">
+                    <div className="table-controls" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <h3>Receipts Ledger</h3>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={handleOpenIndependentReceipt}>
+                        <IconPlus /> Create Independent Receipt
+                      </button>
                     </div>
                     <div className="table-wrapper">
                       <table>
@@ -2993,7 +3870,7 @@ export default function Home() {
                   const details = getAnnualReturnDetails(c);
                   if (!details || details.isOverdue || c.annual_returns_status !== 'pending') return false;
                   const due = new Date(c.annual_returns_due_date);
-                  const today = new Date('2026-08-26');
+                  const today = new Date();
                   return (due - today) <= 60 * 24 * 60 * 60 * 1000;
                 });
 
@@ -3003,7 +3880,7 @@ export default function Home() {
                   const details = getAnnualReturnDetails(c);
                   if (!details || details.isOverdue) return false;
                   const due = new Date(c.annual_returns_due_date);
-                  const today = new Date('2026-08-26');
+                  const today = new Date();
                   return (due - today) > 60 * 24 * 60 * 60 * 1000;
                 });
 
@@ -3200,7 +4077,7 @@ export default function Home() {
                                       statusBadge = <span className="badge badge-danger" style={{ fontWeight: 'bold' }}>OVERDUE</span>;
                                     } else {
                                       const due = new Date(c.annual_returns_due_date);
-                                      const today = new Date('2026-08-26');
+                                      const today = new Date();
                                       const isDueSoon = (due - today) <= 60 * 24 * 60 * 60 * 1000;
                                       statusText = isDueSoon ? 'Due Soon' : 'Upcoming';
                                       statusBadge = isDueSoon ? 
@@ -3215,6 +4092,9 @@ export default function Home() {
                                       <tr key={c.id}>
                                         <td>
                                           <strong>{c.name}</strong>
+                                          {c.director_name && (
+                                            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Director: {c.director_name}</div>
+                                          )}
                                           <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                                             {phone ? <span>📞 {phone}</span> : null}
                                             {c.phone && c.email ? ' | ' : null}
@@ -3306,6 +4186,9 @@ export default function Home() {
                                       <tr key={c.id}>
                                         <td>
                                           <strong>{c.name}</strong>
+                                          {c.director_name && (
+                                            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Director: {c.director_name}</div>
+                                          )}
                                           <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                                             {phone ? <span>📞 {phone}</span> : null}
                                             {c.phone && c.email ? ' | ' : null}
@@ -3388,6 +4271,9 @@ export default function Home() {
                                       <tr key={c.id}>
                                         <td>
                                           <strong>{c.name}</strong>
+                                          {c.director_name && (
+                                            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Director: {c.director_name}</div>
+                                          )}
                                           <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                                             {phone ? <span>📞 {phone}</span> : null}
                                             {c.phone && c.email ? ' | ' : null}
@@ -3463,6 +4349,9 @@ export default function Home() {
                                       <tr key={c.id}>
                                         <td>
                                           <strong>{c.name}</strong>
+                                          {c.director_name && (
+                                            <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Director: {c.director_name}</div>
+                                          )}
                                           <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{c.phone}</div>
                                         </td>
                                         <td>
@@ -5027,6 +5916,26 @@ export default function Home() {
                   placeholder="e.g. ABC Consulting Ltd"
                 />
               </div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Name of Director / Contact</label>
+                  <input 
+                    type="text" 
+                    value={newClient.director_name} 
+                    onChange={(e) => setNewClient({ ...newClient, director_name: e.target.value })}
+                    placeholder="e.g. Adewale Johnson"
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Registration No. (BN / RC / IT)</label>
+                  <input 
+                    type="text" 
+                    value={newClient.registration_number} 
+                    onChange={(e) => setNewClient({ ...newClient, registration_number: e.target.value })}
+                    placeholder="e.g. BN 3456789"
+                  />
+                </div>
+              </div>
               <div className="form-group">
                 <label>Email Address</label>
                 <input 
@@ -5365,14 +6274,34 @@ export default function Home() {
 
                 <div style={{ margin: '12px 0' }}>
                   <label style={{ display: 'block', marginBottom: '8px', fontWeight: '600' }}>Invoice Line Items</label>
-                  {editInvoice.items.map((item, index) => (
+                  {editInvoice.items.map((item, index) => {
+                    const itemKind = item.item_kind || detectInvoiceItemKind(item, services);
+                    const selectValue = item.service_id
+                      ? item.service_id
+                      : item.item_kind === 'annual_returns'
+                        ? '__preset:annual_returns'
+                        : item.item_kind === 'new_registration'
+                          ? '__preset:new_registration'
+                          : item.item_kind === 'post_incorp'
+                            ? '__preset:post_incorp'
+                            : '';
+                    return (
                     <div key={index} style={{ marginBottom: '12px', padding: '12px', border: '1px solid var(--border-color)', borderRadius: '6px' }}>
                       <div className="form-row">
                         <div className="form-group">
                           <label>Service</label>
-                          <select value={item.service_id} onChange={(e) => handleEditInvoiceItemChange(index, 'service_id', e.target.value)}>
+                          <select value={selectValue} onChange={(e) => handleEditInvoiceItemChange(index, 'service_id', e.target.value)}>
                             <option value="">-- Choose --</option>
-                            {services.map(service => <option key={service.id} value={service.id}>{service.name}</option>)}
+                            <optgroup label="CAC Filings &amp; Post-Incorporation">
+                              <option value="__preset:annual_returns">Annual Returns (BN / Ltd / NGO)</option>
+                              {!services.some(service => service.name === 'CAC Registration') && (
+                                <option value="__preset:new_registration">New Registration (BN / Ltd / NGO)</option>
+                              )}
+                              <option value="__preset:post_incorp">Post-Incorporation Service</option>
+                            </optgroup>
+                            <optgroup label="Saved Services">
+                              {services.map(service => <option key={service.id} value={service.id}>{service.name}</option>)}
+                            </optgroup>
                           </select>
                         </div>
                         <div className="form-group">
@@ -5380,14 +6309,26 @@ export default function Home() {
                           <input type="text" required value={item.description} onChange={(e) => handleEditInvoiceItemChange(index, 'description', e.target.value)} />
                         </div>
                       </div>
-                      {services.find(service => service.id === item.service_id)?.name === 'CAC Registration' && (
+                      {(itemKind === 'new_registration' || itemKind === 'annual_returns') && (
                         <div className="form-group">
-                          <label>CAC Subtype</label>
+                          <label>{itemKind === 'annual_returns' ? 'Annual Returns Entity Type' : 'CAC Subtype'}</label>
                           <select value={item.subtype || ''} onChange={(e) => handleEditInvoiceSubtypeChange(index, e.target.value)}>
                             <option value="">-- Choose Subtype --</option>
                             <option value="Business Name">Business Name</option>
-                            <option value="NGO">NGO</option>
                             <option value="Limited Company">Limited Company</option>
+                            <option value="NGO">NGO</option>
+                          </select>
+                        </div>
+                      )}
+                      {item.item_kind === 'post_incorp' && (
+                        <div className="form-group">
+                          <label>Post-Incorporation Type</label>
+                          <select
+                            value={POST_INCORPORATION_PRESETS.find(p => item.description === `Post-Incorporation: ${p}`) || ''}
+                            onChange={(e) => handleEditInvoiceItemChange(index, 'description', e.target.value ? `Post-Incorporation: ${e.target.value}` : '')}
+                          >
+                            <option value="">-- Choose Preset --</option>
+                            {POST_INCORPORATION_PRESETS.map(preset => <option key={preset} value={preset}>{preset}</option>)}
                           </select>
                         </div>
                       )}
@@ -5414,10 +6355,11 @@ export default function Home() {
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditInvoice({
                     ...editInvoice,
-                    items: [...editInvoice.items, { service_id: '', subtype: '', cost_price: '0', description: '', quantity: 1, unit_price: '', amount: 0 }],
+                    items: [...editInvoice.items, { service_id: '', item_kind: '', subtype: '', cost_price: '0', description: '', quantity: 1, unit_price: '', amount: 0 }],
                   })}>
                     <IconPlus /> Add Row
                   </button>
@@ -5730,6 +6672,249 @@ export default function Home() {
                 <button type="button" className="btn btn-secondary" onClick={() => { setIsARAddCompanyOpen(false); setArClientSearch(''); setArExistingClientId(''); setArExistingRegDetails({ registration_type: '', registration_date: '', annual_returns_due_date: '' }); }}>Cancel</button>
                 <button type="submit" className="btn btn-primary" id="ar-add-company-submit">
                   {arAddMode === 'new' ? '🏢 Register & Add to Tracker' : '✅ Save Registration Details'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
+
+      {/* --- POPUP MODAL: CREATE INDEPENDENT RECEIPT --- */}
+      {isIndependentReceiptOpen && (() => {
+        const receiptSelectValue = receiptItem.service_id
+          ? receiptItem.service_id
+          : receiptItem.item_kind === 'annual_returns'
+            ? '__preset:annual_returns'
+            : receiptItem.item_kind === 'new_registration'
+              ? '__preset:new_registration'
+              : receiptItem.item_kind === 'post_incorp'
+                ? '__preset:post_incorp'
+                : '';
+        const showSubtype = receiptItem.item_kind === 'annual_returns' || receiptItem.item_kind === 'new_registration';
+        const priceTable = receiptItem.item_kind === 'new_registration'
+          ? DEFAULT_SUBTYPE_PRICES.new_registration
+          : DEFAULT_SUBTYPE_PRICES.annual_returns;
+        const receiptTotal = Number(receiptItem.quantity || 0) * Number(receiptItem.unit_price || 0);
+
+        return (
+          <div className="modal-overlay">
+            <form onSubmit={handleCreateIndependentReceipt} className="modal-content" style={{ maxWidth: '680px', maxHeight: '92vh' }}>
+              <div className="modal-header">
+                <span className="modal-title">Create Independent Receipt</span>
+                <button type="button" className="modal-close" onClick={() => setIsIndependentReceiptOpen(false)}>×</button>
+              </div>
+              <div className="modal-body" style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div className="client-mode-toggle">
+                  <button
+                    type="button"
+                    className={`client-mode-btn ${receiptClientMode === 'existing' ? 'active' : ''}`}
+                    onClick={() => setReceiptClientMode('existing')}
+                  >
+                    Existing Registered Client
+                  </button>
+                  <button
+                    type="button"
+                    className={`client-mode-btn ${receiptClientMode === 'new' ? 'active' : ''}`}
+                    onClick={() => setReceiptClientMode('new')}
+                  >
+                    New / External Business
+                  </button>
+                </div>
+
+                {receiptClientMode === 'existing' ? (
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label htmlFor="ind-receipt-client">Select Client *</label>
+                    <select
+                      id="ind-receipt-client"
+                      required
+                      value={receiptClientId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setReceiptClientId(id);
+                        const chosen = clients.find(c => c.id === id);
+                        if (chosen?.registration_type && (receiptItem.item_kind === 'annual_returns' || receiptItem.item_kind === 'new_registration')) {
+                          handleReceiptSubtypeChange(chosen.registration_type);
+                        }
+                      }}
+                    >
+                      <option value="">-- Choose Client --</option>
+                      {clients.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}{c.registration_number ? ` (${c.registration_number})` : ''}{c.registration_type ? ` — ${c.registration_type}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  renderExternalBusinessFields(
+                    receiptNewBusiness,
+                    setReceiptNewBusiness,
+                    'ind-rct-biz',
+                    (regType) => {
+                      if (regType && (receiptItem.item_kind === 'annual_returns' || receiptItem.item_kind === 'new_registration')) {
+                        handleReceiptSubtypeChange(regType);
+                      }
+                    }
+                  )
+                )}
+
+                <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <h4 style={{ fontSize: '0.95rem', margin: 0 }}>Service &amp; Payment Details</h4>
+
+                  <div className="form-row">
+                    <div className="form-group">
+                      <label htmlFor="ind-rct-service">Service Type *</label>
+                      <select
+                        id="ind-rct-service"
+                        value={receiptSelectValue}
+                        onChange={(e) => handleReceiptServiceSelect(e.target.value)}
+                      >
+                        <option value="">-- Choose Service --</option>
+                        <optgroup label="CAC Filings &amp; Post-Incorporation">
+                          <option value="__preset:annual_returns">Annual Returns (BN / Ltd / NGO)</option>
+                          {!services.some(s => s.name === 'CAC Registration') && (
+                            <option value="__preset:new_registration">New Registration (BN / Ltd / NGO)</option>
+                          )}
+                          <option value="__preset:post_incorp">Post-Incorporation Service</option>
+                        </optgroup>
+                        <optgroup label="Saved Services">
+                          {services.map(s => (
+                            <option key={s.id} value={s.id}>{s.name}</option>
+                          ))}
+                        </optgroup>
+                      </select>
+                    </div>
+
+                    {showSubtype && (
+                      <div className="form-group">
+                        <label htmlFor="ind-rct-subtype">
+                          {receiptItem.item_kind === 'annual_returns' ? 'Annual Returns Entity Type' : 'Registration Entity Type'}
+                        </label>
+                        <select
+                          id="ind-rct-subtype"
+                          value={receiptItem.subtype || ''}
+                          onChange={(e) => handleReceiptSubtypeChange(e.target.value)}
+                        >
+                          <option value="Business Name">Business Name ({formatMoney(priceTable['Business Name'])})</option>
+                          <option value="Limited Company">Limited Company ({formatMoney(priceTable['Limited Company'])})</option>
+                          <option value="NGO">NGO ({formatMoney(priceTable['NGO'])})</option>
+                        </select>
+                      </div>
+                    )}
+
+                    {receiptItem.item_kind === 'post_incorp' && (
+                      <div className="form-group">
+                        <label htmlFor="ind-rct-post">Post-Incorporation Service</label>
+                        <select
+                          id="ind-rct-post"
+                          value={POST_INCORPORATION_PRESETS.find(p => receiptItem.description === `Post-Incorporation: ${p}`) || ''}
+                          onChange={(e) => setReceiptItem({ ...receiptItem, description: e.target.value ? `Post-Incorporation: ${e.target.value}` : '' })}
+                        >
+                          <option value="">-- Choose Preset --</option>
+                          {POST_INCORPORATION_PRESETS.map(p => <option key={p} value={p}>{p}</option>)}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="ind-rct-desc">Description on Receipt *</label>
+                    <input
+                      id="ind-rct-desc"
+                      type="text"
+                      required
+                      value={receiptItem.description}
+                      onChange={(e) => setReceiptItem({ ...receiptItem, description: e.target.value })}
+                      placeholder="e.g. Annual Returns: Business Name"
+                    />
+                  </div>
+
+                  <div className="form-row">
+                    <div className="form-group">
+                      <label htmlFor="ind-rct-qty">Quantity</label>
+                      <input
+                        id="ind-rct-qty"
+                        type="number"
+                        min="1"
+                        required
+                        value={receiptItem.quantity}
+                        onChange={(e) => setReceiptItem({ ...receiptItem, quantity: e.target.value === '' ? '' : Number(e.target.value) })}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="ind-rct-amount">Unit Amount Paid (₦) *</label>
+                      <input
+                        id="ind-rct-amount"
+                        type="number"
+                        min="1"
+                        step="any"
+                        required
+                        value={receiptItem.unit_price}
+                        onChange={(e) => setReceiptItem({ ...receiptItem, unit_price: e.target.value === '' ? '' : Number(e.target.value) })}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="ind-rct-cost">Cost Price (₦)</label>
+                      <input
+                        id="ind-rct-cost"
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={receiptItem.cost_price}
+                        onChange={(e) => setReceiptItem({ ...receiptItem, cost_price: e.target.value === '' ? '' : Number(e.target.value) })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-row">
+                    <div className="form-group">
+                      <label htmlFor="ind-rct-date">Payment Date *</label>
+                      <input
+                        id="ind-rct-date"
+                        type="date"
+                        required
+                        value={receiptPaymentDate}
+                        onChange={(e) => setReceiptPaymentDate(e.target.value)}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label htmlFor="ind-rct-method">Payment Method</label>
+                      <select
+                        id="ind-rct-method"
+                        value={receiptPaymentMethod}
+                        onChange={(e) => setReceiptPaymentMethod(e.target.value)}
+                      >
+                        <option value="Bank Transfer">Bank Transfer</option>
+                        <option value="Cash">Cash</option>
+                        <option value="POS">POS</option>
+                        <option value="Cheque">Cheque</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label htmlFor="ind-rct-notes">Notes (Optional)</label>
+                    <textarea
+                      id="ind-rct-notes"
+                      rows="2"
+                      value={receiptNotes}
+                      onChange={(e) => setReceiptNotes(e.target.value)}
+                      placeholder="Any additional receipt notes or filing reference..."
+                    />
+                  </div>
+
+                  <div className="receipt-total-summary">
+                    <span>Total Receipt Amount:</span>
+                    <strong>{formatMoney(receiptTotal)}</strong>
+                  </div>
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-secondary" onClick={() => setIsIndependentReceiptOpen(false)} disabled={receiptSaving}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={receiptSaving}>
+                  {receiptSaving ? 'Saving Receipt...' : 'Save Receipt & Add to Tracker'}
                 </button>
               </div>
             </form>

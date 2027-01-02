@@ -24,6 +24,7 @@ export async function POST(request) {
     }
     const newClient = await db.addClient({
       name: body.name,
+      director_name: body.director_name || '',
       email: body.email || '',
       phone: normalizeNigeriaPhone(body.phone),
       address: body.address || '',
@@ -50,6 +51,7 @@ export async function PUT(request) {
     }
     const updatedClient = await db.updateClient(body.id, {
       name: body.name,
+      director_name: body.director_name || '',
       email: body.email || '',
       phone: normalizeNigeriaPhone(body.phone),
       address: body.address || '',

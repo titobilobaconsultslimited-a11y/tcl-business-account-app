@@ -3,6 +3,49 @@ import { requireAuthentication } from '@/lib/auth';
 const db = require('@/lib/db');
 const { calculateInvoiceTotals, isIsoDate, toCurrency } = require('@/lib/accounting');
 const { sendPushNotification } = require('@/lib/push');
+const { ENTITY_TYPES, calculateAnnualReturnsDueDate } = require('@/lib/service-stats');
+const { normalizeNigeriaPhone } = require('@/lib/phone');
+
+function normalizeNewClientPayload(raw) {
+  if (!raw || typeof raw !== 'object') return { error: null, newClient: null };
+  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  if (!name) return { error: 'Business / client name is required.', newClient: null };
+
+  const registrationType = raw.registration_type || null;
+  if (registrationType && !ENTITY_TYPES.includes(registrationType)) {
+    return { error: 'Registration type must be Business Name, Limited Company, or NGO.', newClient: null };
+  }
+
+  const registrationDate = raw.registration_date || null;
+  if (registrationDate && !isIsoDate(registrationDate)) {
+    return { error: 'Date of incorporation must be a valid date.', newClient: null };
+  }
+
+  let dueDate = raw.annual_returns_due_date || null;
+  if (dueDate && !isIsoDate(dueDate)) {
+    return { error: 'Annual returns due date must be a valid date.', newClient: null };
+  }
+  if (!dueDate && registrationType && registrationDate) {
+    dueDate = calculateAnnualReturnsDueDate(registrationType, registrationDate) || null;
+  }
+
+  return {
+    error: null,
+    newClient: {
+      name,
+      director_name: typeof raw.director_name === 'string' ? raw.director_name.trim() : '',
+      email: typeof raw.email === 'string' ? raw.email.trim() : '',
+      phone: normalizeNigeriaPhone(raw.phone),
+      address: typeof raw.address === 'string' ? raw.address.trim() : '',
+      registration_type: registrationType,
+      registration_number: typeof raw.registration_number === 'string' ? raw.registration_number.trim() : '',
+      registration_date: registrationDate,
+      annual_returns_due_date: dueDate,
+      annual_returns_status: 'pending',
+      birthday: null,
+    },
+  };
+}
 
 async function notifyInvoicePaid(invoice) {
   try {
@@ -38,13 +81,18 @@ export async function POST(request) {
   if (unauthorized) return unauthorized;
   try {
     const body = await request.json();
-    const { invoice_number, client_id, issue_date, due_date, status, discount, tax, bank_details, notes, items } = body;
+    const { invoice_number, client_id, new_client, issue_date, due_date, status, discount, tax, bank_details, notes, items } = body;
     
     if (typeof invoice_number !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(invoice_number) ||
         !isIsoDate(issue_date) || !isIsoDate(due_date) ||
         due_date < issue_date ||
         !['paid', 'unpaid'].includes(status) || !Array.isArray(items) || items.length === 0 || items.length > 100) {
       return NextResponse.json({ error: 'Missing required invoice fields or items' }, { status: 400 });
+    }
+
+    const { error: clientError, newClient } = new_client ? normalizeNewClientPayload(new_client) : { error: null, newClient: null };
+    if (clientError) {
+      return NextResponse.json({ error: clientError }, { status: 400 });
     }
     const normalizedItems = [];
     for (const item of items) {
@@ -91,7 +139,7 @@ export async function POST(request) {
     }
     const newInvoice = await db.addInvoice({
       invoice_number,
-      client_id: client_id || null,
+      client_id: newClient ? null : (client_id || null),
       issue_date,
       due_date,
       status,
@@ -104,8 +152,11 @@ export async function POST(request) {
       cost_price: costPrice,
     }, normalizedItems, {
       paymentDate: issue_date,
-      paymentMethod: 'Bank Transfer',
-      account: 'Bank',
+      paymentMethod: body.payment_method || 'Bank Transfer',
+      account: body.payment_method === 'Cash' ? 'Cash' : 'Bank',
+    }, {
+      newClient,
+      includeCreated: Boolean(newClient),
     });
     if (newInvoice.status === 'paid') await notifyInvoicePaid(newInvoice);
     

@@ -223,3 +223,61 @@ test('updates invoice details and items without changing recorded payments', asy
   );
   assert.equal(Number((await db.getInvoices()).find(item => item.id === invoice.id).total), 120);
 });
+
+test('creates external business, paid invoice, receipt, and ledger entry atomically', async () => {
+  const created = await db.addInvoice({
+    invoice_number: 'TCL-2027-099',
+    client_id: null,
+    issue_date: '2027-01-02',
+    due_date: '2027-01-02',
+    status: 'paid',
+    discount: 0,
+    tax: 0,
+    total: 8500,
+    amount_paid: 8500,
+    cost_price: 5500,
+    bank_details: '',
+    notes: 'Independent receipt test',
+  }, [{
+    service_id: null,
+    subtype: 'Business Name',
+    cost_price: 5500,
+    description: 'Annual Returns: Business Name',
+    quantity: 1,
+    unit_price: 8500,
+    amount: 8500,
+  }], {
+    paymentDate: '2027-01-02',
+    paymentMethod: 'Bank Transfer',
+    account: 'Bank',
+  }, {
+    newClient: {
+      name: 'External Apex Ventures',
+      director_name: 'Adewale Johnson',
+      registration_type: 'Business Name',
+      registration_number: 'BN 9988776',
+      registration_date: '2025-03-10',
+      annual_returns_due_date: '2026-09-10',
+      email: 'apex@example.com',
+      phone: '08031112222',
+      address: '10 Marina Road, Lagos',
+    },
+    includeCreated: true,
+  });
+
+  assert.ok(created.client?.id);
+  assert.equal(created.client.director_name, 'Adewale Johnson');
+  assert.equal(created.client.registration_number, 'BN 9988776');
+  assert.equal(created.client.annual_returns_due_date, '2026-09-10');
+  assert.equal(created.client.phone, '+2348031112222');
+  assert.equal(created.client_id, created.client.id);
+  assert.equal(created.receipt?.amount, 8500);
+
+  const savedClient = (await db.getClients()).find(c => c.id === created.client.id);
+  assert.ok(savedClient);
+  assert.equal(savedClient.annual_returns_status, 'pending');
+  assert.equal(
+    (await db.getTransactions()).find(t => t.description === 'Payment for Invoice TCL-2027-099')?.client_id,
+    created.client.id
+  );
+});
